@@ -1,0 +1,938 @@
+import SwiftUI
+import AppKit
+import DGGKit
+
+@main
+struct DGGApp: App {
+    @State private var vm: BigscreenViewModel
+    @State private var emotes = EmoteImageStore()
+
+    init() {
+        // Emotes rarely change, and the default cache is too small to hold them,
+        // so every launch would fetch them all again.
+        URLCache.shared = URLCache(memoryCapacity: 32 << 20, diskCapacity: 256 << 20)
+        WhisperAlerts.shared.setUp()
+        // Built here rather than on first draw, so chat's socket is already
+        // opening while the window comes up.
+        let vm = BigscreenViewModel()
+        ChatText.size = vm.chatFontSize
+        vm.start()
+        _vm = State(initialValue: vm)
+    }
+
+    var body: some Scene {
+        Window("DGG", id: "main") {
+            RootView(vm: vm, emotes: emotes)
+                .tint(Color(nsColor: .dynamic(
+                    // The light blue from the icon, deeper on a light page.
+                    light: NSColor(red: 0.05, green: 0.42, blue: 0.78, alpha: 1),
+                    dark: NSColor(red: 0.36, green: 0.68, blue: 0.95, alpha: 1))))
+                .onOpenURL { url in
+                    // dgg://watch?ref=%23kick/destiny
+                    let ref = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                        .queryItems?.first { $0.name == "ref" }?.value
+                    if let ref = ref.flatMap({ EmbedRef.scan($0).first }) {
+                        vm.isWatching = true
+                        vm.select(ref)
+                    }
+                }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1280, height: 720)
+        .commands { StreamCommands(vm: vm) }
+
+        Settings {
+            SettingsView(vm: vm)
+        }
+    }
+}
+
+/// The Stream menu. Plain arrows and space work on the picture once it's
+/// clicked; these are for anywhere, including while typing.
+struct StreamCommands: Commands {
+    var vm: BigscreenViewModel
+
+    var body: some Commands {
+        CommandMenu("Stream") {
+            Button("Next Embed") { vm.step(1) }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled(vm.selected == nil)
+            Button("Previous Embed") { vm.step(-1) }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled(vm.selected == nil)
+            Divider()
+            Button(vm.userPaused ? "Play" : "Pause") { vm.togglePause() }
+                .keyboardShortcut("p", modifiers: [.command, .option])
+                .disabled(vm.selected == nil)
+            Toggle("Audio Only", isOn: Bindable(vm).audioOnly)
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Picture in Picture") { vm.pipRequest += 1 }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(vm.selected == nil || vm.audioMode)
+            Toggle("Show Chat", isOn: Bindable(vm).chatShown)
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            Divider()
+            Button("Whispers") { vm.openWhispers() }
+                .keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Close Stream") {
+                vm.isWatching = false
+                vm.stopPlayback()
+            }
+            .keyboardShortcut(.escape, modifiers: [.command])
+            .disabled(vm.selected == nil)
+        }
+        CommandGroup(after: .textFormatting) {
+            Button("Bigger Chat Text") { vm.chatFontSize = min(22, vm.chatFontSize + 1) }
+                .keyboardShortcut("+", modifiers: .command)
+            Button("Smaller Chat Text") { vm.chatFontSize = max(12, vm.chatFontSize - 1) }
+                .keyboardShortcut("-", modifiers: .command)
+        }
+    }
+}
+
+extension Color {
+    /// The page behind chat.
+    static let page = Color(nsColor: .dynamic(light: .windowBackgroundColor,
+                                              dark: NSColor(white: 0.06, alpha: 1)))
+    /// Pills, cards and fields, a step off the page in either mode.
+    static let raised = Color.primary.opacity(0.08)
+}
+
+/// Who the user card is open for.
+struct ChatUserRef: Identifiable {
+    let nick: String
+    var id: String { nick }
+}
+
+struct RootView: View {
+    var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
+    @State private var card: ChatUserRef?
+    @State private var awake: NSObjectProtocol?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("chatWidth") private var chatWidth: Double = 380
+
+    private let rank = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    private let liveness = Timer.publish(every: 25, on: .main, in: .common).autoconnect()
+    /// New emotes and flairs go live on the site whenever, and the app can sit
+    /// open for days.
+    private let catalogs = Timer.publish(every: 600, on: .main, in: .common).autoconnect()
+
+    private var hasPicture: Bool { vm.selected != nil || vm.streamURL != nil }
+
+    var body: some View {
+        GeometryReader { box in
+            let showsChat = vm.chatShown || !hasPicture
+            HStack(spacing: 0) {
+                if vm.audioMode, vm.selected != nil {
+                    // No picture to sit beside: a bar over chat, which gets the room.
+                    VStack(spacing: 0) {
+                        AudioBar(vm: vm, onClose: close)
+                            .padding(.leading, 70)
+                        Divider()
+                        chatColumn(topInset: false)
+                    }
+                } else {
+                    if hasPicture {
+                        PlayerArea(vm: vm, onClose: close)
+                            .ignoresSafeArea()
+                    }
+                    if showsChat {
+                        if hasPicture { divider(box.size.width) }
+                        chatColumn(topInset: !hasPicture)
+                            .frame(width: hasPicture ? min(chatWidth, box.size.width - 320) : nil)
+                    }
+                }
+            }
+            .animation(.snappy(duration: 0.25), value: showsChat)
+        }
+        .frame(minWidth: 420, minHeight: 360)
+        .background(Color.page.ignoresSafeArea())
+        .ignoresSafeArea(.container, edges: .top)
+        .task {
+            #if DEBUG
+            runTestHooks()
+            #endif
+            await emotes.load()
+            vm.emotePrefixes = emotes.allPrefixes
+            #if DEBUG
+            vm.stageChat()
+            #endif
+        }
+        .onReceive(rank) { _ in vm.tick() }
+        .onReceive(NotificationCenter.default.publisher(for: WhisperAlerts.opened)) { n in
+            vm.openWhispers(with: n.object as? String)
+        }
+        .onChange(of: vm.whispers.unread, initial: true) { _, n in WhisperAlerts.setBadge(n) }
+        .onReceive(liveness) { _ in vm.refreshLiveness() }
+        // Video keeps the display awake, as any player does. Audio only doesn't.
+        .onChange(of: (vm.isPlaying && !vm.audioMode) || vm.selected?.platform == .youtube,
+                  initial: true) { _, on in
+            if on, awake == nil {
+                awake = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Playing a stream")
+            } else if !on, let a = awake {
+                ProcessInfo.processInfo.endActivity(a)
+                awake = nil
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                vm.enteredForeground()
+                refreshCatalogs()
+            }
+        }
+        .onReceive(catalogs) { _ in refreshCatalogs() }
+        .sheet(isPresented: Bindable(vm).whispersShown) {
+            WhispersView(vm: vm, emotes: emotes, onLink: { word in
+                vm.whispersShown = false
+                follow(word)
+            }, startWith: vm.whispersStart)
+            .frame(minWidth: 440, idealWidth: 480, minHeight: 520, idealHeight: 620)
+        }
+        .sheet(item: $card) { user in
+            UserCard(nick: user.nick, vm: vm)
+                .frame(width: 380)
+                .frame(minHeight: 420)
+        }
+    }
+
+    /// Drag to give chat more or less room. Remembered.
+    private func divider(_ total: CGFloat) -> some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.08))
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(.rect)
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            chatWidth = min(max(total - value.location.x, 280), max(280, total - 320))
+                        })
+            }
+            .zIndex(1)
+    }
+
+    private func chatColumn(topInset: Bool) -> some View {
+        VStack(spacing: 0) {
+            // Room for the window's buttons when chat runs to the left edge.
+            EmbedStrip(vm: vm, onPick: watch, onSettings: { openSettings() })
+                .padding(.leading, topInset ? 70 : 0)
+                .padding(.top, 2)
+            if let post = vm.shownXPost {
+                XPostCard(post: post, size: vm.chatFontSize) {
+                    if let url = post.url { openLink(url) }
+                }
+            }
+            if let pin = vm.shownPin { PinCard(pin: pin, vm: vm, emotes: emotes) }
+            PollCard(vm: vm)
+            ChatList(vm: vm, emotes: emotes, onLink: follow,
+                     onUser: { card = ChatUserRef(nick: $0) })
+            Composer(vm: vm, emotes: emotes, onSignIn: { openSettings() })
+        }
+        .background(vm.oledBlack ? Color.black : Color.page)
+    }
+
+    private func refreshCatalogs() {
+        Task {
+            if await emotes.refresh() { vm.emotePrefixes = emotes.allPrefixes }
+            await vm.refreshFlairs()
+        }
+    }
+
+    #if DEBUG
+    private func runTestHooks() {
+        let env = ProcessInfo.processInfo.environment
+        if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
+        if env["DGG_TEST_POLL"] != nil { vm.runFakePoll() }
+        if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
+        if let host = env["DGG_TEST_PRIMETIME"].flatMap({ EmbedRef.scan($0).first }) { vm.runFakePrimetime(host) }
+        if let ref = env["DGG_TEST_WATCH"].flatMap({ EmbedRef.scan($0).first }) { watch(ref) }
+    }
+    #endif
+
+    private func watch(_ ref: EmbedRef) {
+        vm.isWatching = true
+        vm.select(ref)
+    }
+
+    private func close() {
+        vm.isWatching = false
+        vm.stopPlayback()
+    }
+
+    /// An embed link plays here. Anything else opens in the browser.
+    private func follow(_ word: String) {
+        if let ref = EmbedRef.scan(word).first, ref.playsInApp || ref.platform == .youtube {
+            watch(ref)
+            return
+        }
+        let text = word.contains("://") ? word : "https://\(word)"
+        guard let url = URL(string: text) else { return }
+        openLink(url)
+    }
+
+    private func openLink(_ url: URL) {
+        WebPage.open(url)
+    }
+}
+
+/// What's on, as a row of pills, with the connection state and Settings at the end.
+struct EmbedStrip: View {
+    var vm: BigscreenViewModel
+    var onPick: (EmbedRef) -> Void
+    var onSettings: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 6) {
+                        ForEach(vm.switchableEmbeds) { entry in
+                            pill(entry).id(entry.ref)
+                        }
+                    }
+                    .padding(.leading, 10)
+                }
+                .scrollIndicators(.hidden)
+                // Pills fade out at the end instead of being cut off.
+                .mask {
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading,
+                                       endPoint: .trailing).frame(width: 18)
+                    }
+                }
+                .onChange(of: vm.selected) { _, ref in
+                    guard let ref else { return }
+                    withAnimation(.snappy(duration: 0.28)) {
+                        proxy.scrollTo(ref, anchor: .center)
+                    }
+                }
+            }
+            if vm.pinIsHidden {
+                Button { vm.togglePin() } label: {
+                    Image(systemName: "pin").foregroundStyle(Color.primary.opacity(0.65))
+                }
+            }
+            ConnectionBadge(vm: vm)
+            Button { vm.openWhispers() } label: {
+                Image(systemName: "envelope.fill")
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .frame(width: 30, height: 34)
+                    .overlay(alignment: .topTrailing) {
+                        if vm.whispers.unread > 0 {
+                            Text("\(min(vm.whispers.unread, 99))")
+                                .font(.system(size: 10, weight: .bold)).monospacedDigit()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(.red, in: .capsule)
+                                .offset(x: 4, y: 2)
+                        }
+                    }
+            }
+            .accessibilityLabel(vm.whispers.unread > 0 ? "Whispers, \(vm.whispers.unread) unread" : "Whispers")
+            Button(action: onSettings) {
+                Image(systemName: "gearshape.fill")
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .frame(width: 34, height: 34)
+            }
+            .padding(.trailing, 4)
+        }
+        .frame(height: 44)
+    }
+
+    private func pill(_ entry: EmbedTracker.Entry) -> some View {
+        let on = entry.ref == vm.selected
+        return Button { onPick(entry.ref) } label: {
+            HStack(spacing: 5) {
+                PlatformIcon(platform: entry.ref.platform).frame(width: 13, height: 13)
+                Text(vm.name(for: entry.ref))
+                    .font(.footnote.weight(on ? .semibold : .regular))
+                    .lineLimit(1)
+                Text("\(entry.viewers)")
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(on ? AnyShapeStyle(Color.page.opacity(0.65)) : AnyShapeStyle(.secondary))
+            }
+            .foregroundStyle(on ? Color.page : Color.primary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(on ? Color.primary : Color.raised, in: .capsule)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The dot and the connected count. Its own view because the count follows
+/// people joining and leaving, and that shouldn't redraw every pill with it.
+private struct ConnectionBadge: View {
+    var vm: BigscreenViewModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(vm.connected ? .green : .red).frame(width: 7, height: 7)
+            if vm.connected {
+                Text(vm.viewerCount.formatted())
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(vm.connected ? "\(vm.viewerCount) connected" : vm.link.label)
+    }
+}
+
+private struct PinHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Tap to read the whole pin, and the cross hides it, as on the site.
+/// A post on X at the top of chat while it's up, as the site shows when
+/// Destiny posts: who, the post, and a bar running down to when it goes.
+/// Tapping opens the post.
+struct XPostCard: View {
+    let post: XPost
+    let size: CGFloat
+    var onOpen: () -> Void
+    @State private var shownAt = Date()
+
+    var body: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("@\(post.handle) posted on X").font(.caption.weight(.semibold))
+                    Spacer(minLength: 0)
+                    if post.url != nil {
+                        Image(systemName: "arrow.up.forward").font(.caption2.weight(.bold))
+                    }
+                }
+                .foregroundStyle(.secondary)
+                Text(post.text)
+                    .font(.system(size: size))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                    let total = max(1, post.expires.timeIntervalSince(shownAt))
+                    let share = min(max(post.expires.timeIntervalSince(context.date) / total, 0), 1)
+                    GeometryReader { box in
+                        Capsule().fill(Color.primary.opacity(0.35))
+                            .frame(width: box.size.width * share)
+                    }
+                }
+                .frame(height: 3)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.raised)
+        }
+        .buttonStyle(.plain)
+        .id(post.id)
+    }
+}
+
+struct PinCard: View {
+    let pin: DisplayLine
+    var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
+    /// The same text object each redraw, or its emotes would restart.
+    @State private var cache = LineCache()
+    @State private var open = false
+    @State private var fullHeight: CGFloat = 0
+
+    /// Two whole lines, so a long pin never stops halfway through one.
+    private var collapsed: CGFloat { (vm.chatFontSize * 1.62).rounded() * 2 }
+
+    private var text: NSAttributedString {
+        cache.string(id: pin.id, generation: emotes.generation, size: vm.chatFontSize) {
+            ChatFormat.attributed(.message(pin), emotes: emotes)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            GeometryReader { box in
+                let full = ceil(text.boundingRect(
+                    with: CGSize(width: box.size.width, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin], context: nil).height)
+                ChatLineLabel(attributed: text, width: box.size.width)
+                    .preference(key: PinHeight.self, value: full)
+            }
+            .onPreferenceChange(PinHeight.self) { fullHeight = $0 }
+            .frame(height: open ? max(collapsed, fullHeight) : min(collapsed, max(fullHeight, 1)))
+            .clipped()
+            Button { vm.togglePin() } label: {
+                Image(systemName: "xmark").font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .frame(width: 22, height: 22)
+            }
+        }
+        // Line height puts its slack above the text, so less padding goes on top
+        // for the card to look even.
+        .padding(.leading, 12).padding(.trailing, 8)
+        .padding(.top, 2).padding(.bottom, 10)
+        .background(Color.raised)
+        .contentShape(.rect)
+        // A long pin was cut off with no way to read the rest.
+        .onTapGesture {
+            guard fullHeight > collapsed else { return }
+            withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+        }
+    }
+}
+
+struct PollCard: View {
+    var vm: BigscreenViewModel
+    private static let rowHeight: CGFloat = 40
+    private static let gap: CGFloat = 6
+    // The site's `$color-darkred` and `$color-blue`.
+    private static let bar = Color(red: 0x85 / 255, green: 0, blue: 0)
+    private static let timer = Color(red: 0, green: 0x79 / 255, blue: 0xbf / 255)
+
+    var body: some View {
+        if let poll = vm.poll, !vm.pollDismissed {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(poll.question).font(.subheadline.weight(.bold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button { vm.pollDismissed = true } label: {
+                        Image(systemName: "xmark").font(.caption2.weight(.bold))
+                            .foregroundStyle(Color.primary.opacity(0.65))
+                            .frame(width: 22, height: 22)
+                    }
+                }
+                HStack {
+                    Text(summary(poll)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(poll.votes == 1 ? "1 vote" : "\(poll.votes.formatted()) votes").monospacedDigit()
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                // A long poll scrolls, or under the video it would leave no
+                // room for chat. Half a row showing says there's more.
+                ScrollView {
+                    VStack(spacing: Self.gap) {
+                        ForEach(poll.options.indices, id: \.self) { row($0, poll) }
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
+                .frame(height: min(Double(poll.options.count), 2.5) * (Self.rowHeight + Self.gap) - Self.gap)
+                if !poll.ended { timeLeft(poll) }
+            }
+            .padding(10)
+            .background(Color.raised)
+        }
+    }
+
+    private func summary(_ poll: ChatPoll) -> String {
+        let kind = poll.weighted ? "Sub-weighted poll" : poll.hidden ? "Hidden poll" : "Poll"
+        guard !poll.ended else { return "\(kind) ended" }
+        let seconds = Int(poll.length.rounded())
+        return "\(kind) started by \(poll.startedBy) for \(seconds) second\(seconds == 1 ? "" : "s")."
+    }
+
+    /// Runs down with the clock. Its own small view, so only this redraws.
+    private func timeLeft(_ poll: ChatPoll) -> some View {
+        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+            let left = poll.ends.timeIntervalSince(context.date)
+            let share = poll.length > 0 ? min(1, max(0, left / poll.length)) : 0
+            GeometryReader { box in
+                Self.timer.frame(width: box.size.width * share)
+            }
+        }
+        .frame(height: 4)
+        .background(Color.primary.opacity(0.12))
+        .clipShape(.capsule)
+    }
+
+    private func winner(_ poll: ChatPoll) -> Int? {
+        guard poll.ended, !poll.hidden, let top = poll.totals.max(), top > 0 else { return nil }
+        return poll.totals.firstIndex(of: top)
+    }
+
+    private func row(_ i: Int, _ poll: ChatPoll) -> some View {
+        let share = poll.votes > 0 ? Double(poll.totals[i]) / Double(poll.votes) : 0
+        let mine = poll.myVote == i + 1 || vm.sentVote == i + 1
+        let votes = poll.totals[i]
+        return Button { vm.vote(i) } label: {
+            VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("\(i + 1)").font(.footnote.weight(.bold)).monospacedDigit()
+                    Text(poll.options[i]).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if mine { Image(systemName: "checkmark").font(.caption2.weight(.bold)) }
+                    Spacer(minLength: 8)
+                    if !poll.hidden {
+                        Text("\(Int((share * 100).rounded()))% (\(votes.formatted()) vote\(votes == 1 ? "" : "s"))")
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                GeometryReader { box in
+                    ZStack(alignment: .leading) {
+                        Color.primary.opacity(0.12)
+                        if !poll.hidden {
+                            (winner(poll) == i ? Color.green.opacity(0.7) : Self.bar)
+                                .frame(width: box.size.width * share)
+                        }
+                    }
+                }
+                .frame(height: 8)
+                .clipShape(.capsule)
+                .animation(.easeOut(duration: 0.2), value: share)
+            }
+            .frame(height: Self.rowHeight)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(!vm.pollTakesRemote)
+    }
+}
+
+/// The message box, with emotes offered as you type.
+struct Composer: View {
+    var vm: BigscreenViewModel
+    var emotes: EmoteImageStore
+    var onSignIn: () -> Void
+    /// In a whisper conversation: everything sent goes to this person.
+    var whisperTo: String? = nil
+
+    @State private var draft = ""
+    @FocusState private var typing: Bool
+    @State private var trayOpen = false
+    /// Held emotes, first in the tray. Kept as one comma-separated string.
+    @AppStorage("pinnedEmotes") private var pinnedRaw = ""
+    private static let longest = 512
+
+    private var lastWord: Substring {
+        draft.split(separator: " ", omittingEmptySubsequences: false).last ?? ""
+    }
+
+    private var suggestions: [String] {
+        guard lastWord.count >= 2 else { return [] }
+        let start = lastWord.lowercased()
+        return emotes.allPrefixes
+            .filter { $0.lowercased().hasPrefix(start) && $0 != lastWord }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .prefix(12).map { $0 }
+    }
+
+    var body: some View {
+        // Worked out once: it filters and sorts every emote name.
+        let offered = typing ? suggestions : []
+        VStack(spacing: 0) {
+            if let notice = vm.chatNotice {
+                Text(notice).font(.caption).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.top, 4)
+            }
+            if !offered.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(offered, id: \.self) { name in
+                            Button { complete(name) } label: { suggestion(name) }
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .scrollIndicators(.hidden)
+                .padding(.top, 6)
+            }
+            if vm.accountName != nil {
+                field
+            } else {
+                Button(action: onSignIn) {
+                    Text(vm.signedIn ? vm.accountLabel : "Sign in to chat")
+                        .font(.footnote.weight(.medium))
+                        .frame(maxWidth: .infinity).frame(height: 38)
+                }
+            }
+        }
+    }
+
+    /// The emote itself beside its name, so you can see what you're picking.
+    private func suggestion(_ name: String) -> some View {
+        HStack(spacing: 5) {
+            if let look = emotes.preview(name) {
+                let box: CGFloat = 26
+                let size = min(box / CGFloat(max(look.base.height, 1)), 64 / CGFloat(look.advance))
+                EmoteView(look: look, scale: size, store: emotes)
+                    .frame(width: CGFloat(look.advance) * size, height: box)
+                    .clipped()
+            }
+            Text(name).font(.footnote).lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(Color.raised, in: .capsule)
+    }
+
+    private var field: some View {
+        HStack(spacing: 8) {
+            TextField(whisperTo.map { "Whisper \($0)" } ?? "Message", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($typing)
+                // Return sends, as everywhere on a Mac. Tab finishes an emote.
+                .onSubmit(send)
+                .onKeyPress(.tab) {
+                    guard let first = suggestions.first else { return .ignored }
+                    complete(first)
+                    return .handled
+                }
+                .onChange(of: draft) { _, new in
+                    if new.count > Self.longest { draft = String(new.prefix(Self.longest)) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.raised, in: .rect(cornerRadius: 16))
+            Button {
+                trayOpen.toggle()
+            } label: {
+                // Plain grey, like the settings gear.
+                Image(systemName: "face.smiling.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color.primary.opacity(trayOpen ? 0.9 : 0.55))
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Emotes")
+            .popover(isPresented: $trayOpen, arrowEdge: .top) {
+                emoteTray.frame(width: 380)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .onChange(of: vm.composerPrefill, initial: true) { _, _ in takePrefill() }
+    }
+
+    // MARK: - Emote tray
+
+    private var pinned: [String] {
+        pinnedRaw.split(separator: ",").map(String.init)
+    }
+
+    /// Every emote on the site: held ones first, the rest A to Z.
+    private var trayEmotes: [String] {
+        let all = emotes.allPrefixes
+        let held = pinned.filter(all.contains)
+        let rest = all.subtracting(held)
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return held + rest
+    }
+
+    private var emoteTray: some View {
+        let held = Set(pinned)
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 4)], spacing: 4) {
+                ForEach(trayEmotes, id: \.self) { name in
+                    trayCell(name, held: held.contains(name))
+                }
+            }
+            .padding(10)
+        }
+        .frame(height: 250)
+        .background(Color.raised.opacity(0.5))
+    }
+
+    private func trayCell(_ name: String, held: Bool) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let look = emotes.preview(name) {
+                    let box: CGFloat = 34
+                    let size = min(box / CGFloat(max(look.base.height, 1)), 50 / CGFloat(look.advance))
+                    EmoteView(look: look, scale: size, store: emotes)
+                        .frame(width: CGFloat(look.advance) * size, height: box)
+                        .clipped()
+                } else {
+                    Text(name).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
+            .frame(width: 54, height: 46)
+            if held {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tint)
+                    .padding(3)
+            }
+        }
+        .contentShape(.rect)
+        // A click adds it, with a space after, so clicking again adds another.
+        .onTapGesture { insert(name) }
+        // Pinned ones come first in the tray.
+        .contextMenu {
+            Button(held ? "Unpin" : "Pin to Front") { togglePin(name) }
+        }
+        .help(name)
+        .accessibilityLabel(name)
+    }
+
+    private func insert(_ name: String) {
+        var text = draft
+        if !text.isEmpty, !text.hasSuffix(" ") { text += " " }
+        text += name + " "
+        guard text.count <= Self.longest else { return }
+        draft = text
+    }
+
+    private func togglePin(_ name: String) {
+        var list = pinned
+        if let i = list.firstIndex(of: name) { list.remove(at: i) } else { list.insert(name, at: 0) }
+        pinnedRaw = list.joined(separator: ",")
+    }
+
+    /// Whisper, from the user card, fills the box and hands over the keyboard.
+    private func takePrefill() {
+        guard whisperTo == nil, let text = vm.composerPrefill else { return }
+        vm.composerPrefill = nil
+        draft = text
+        typing = true
+    }
+
+    private func complete(_ name: String) {
+        draft = String(draft.dropLast(lastWord.count)) + name + " "
+    }
+
+    private func send() {
+        let text = whisperTo.map { "/w \($0) \(draft)" } ?? draft
+        if vm.send(text) { draft = "" }
+    }
+}
+
+struct SettingsView: View {
+    @Bindable var vm: BigscreenViewModel
+    @State private var key = ""
+    @State private var siteSignIn = false
+
+    private static let keyPage = URL(string: "https://www.destiny.gg/profile/developer")!
+
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if vm.signedIn || vm.accountName != nil {
+                        // One row: the card, the account and signing out are inside.
+                        NavigationLink {
+                            ProfileView(vm: vm)
+                        } label: {
+                            LabeledContent("Profile", value: vm.accountLabel)
+                        }
+                    } else {
+                        Button("Sign in on destiny.gg") { siteSignIn = true }
+                        DisclosureGroup("Use a Login Key instead") {
+                            SecureField("Login Key", text: $key)
+                                .autocorrectionDisabled()
+                            HStack {
+                                Button("Sign in with Key") {
+                                    vm.setLoginKey(key)
+                                    key = ""
+                                }
+                                .disabled(key.isEmpty)
+                                Spacer()
+                                Link("Get a Login Key", destination: Self.keyPage)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Account")
+                } footer: {
+                    if !(vm.signedIn || vm.accountName != nil) {
+                        Text("Signs in on the site's own page, so whispers come from your destiny.gg inbox. Kept in the Keychain.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    if let nick = vm.glorp.nick {
+                        LabeledContent("Syncing as", value: nick)
+                        HStack {
+                            Button("Sync Now") { Task { await vm.glorp.sync() } }
+                            Button("Disconnect", role: .destructive) { Task { await vm.glorp.disconnect() } }
+                        }
+                    } else if vm.glorp.signInURL != nil {
+                        HStack {
+                            Text("Waiting for destiny.gg")
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                            Button("Cancel", role: .cancel) { vm.glorp.cancelConnect() }
+                        }
+                    } else {
+                        Button("Connect") {
+                            vm.glorp.connect()
+                            if let url = vm.glorp.signInURL { NSWorkspace.shared.open(url) }
+                        }
+                    }
+                } header: {
+                    Text("Glorp sync")
+                } footer: {
+                    Text("Name icons, hidden phrases, hidden flairs and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                         + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Chat") {
+                    LabeledContent("Text size") {
+                        Stepper("\(Int(vm.chatFontSize))", value: $vm.chatFontSize, in: 12...22)
+                    }
+                    Toggle("Darken other embeds' chat", isOn: $vm.darkensOtherEmbeds)
+                    Toggle("Black behind chat", isOn: $vm.oledBlack)
+                    Toggle("Whisper notifications", isOn: $vm.whisperAlerts)
+                }
+
+                Section {
+                    Toggle("Latency counter", isOn: $vm.latencyShown)
+                    Toggle("Picture in Picture when minimized", isOn: $vm.pipOnLeave)
+                    Toggle("Minimize latency", isOn: $vm.minimizesLatency)
+                    Toggle("Follow hosts", isOn: $vm.followsHosts)
+                    Toggle("Auto volume in audio only", isOn: $vm.autoVolume)
+                } header: {
+                    Text("Streams")
+                } footer: {
+                    Text("Minimize latency is Kick only. Auto volume is Kick and Twitch.")
+                        .foregroundStyle(.secondary)
+                }
+
+                if !vm.ignored.isEmpty {
+                    Section("Ignored") {
+                        ForEach(vm.ignored.sorted(), id: \.self) { nick in
+                            HStack {
+                                Text(nick)
+                                Spacer()
+                                Button("Unignore") { vm.setIgnored(nick, false) }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    LabeledContent("Version", value: version)
+                } header: {
+                    Text("About")
+                } footer: {
+                    Text("Unofficial fan app by murdrd. Glorp sync by StrawWaffle, github.com/StrawWaffle/glorp.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .sheet(isPresented: $siteSignIn) {
+                SiteSignInView { cookies in
+                    vm.signInOnSite(cookies)
+                    siteSignIn = false
+                }
+            }
+        }
+        .frame(width: 460)
+        .frame(minHeight: 520, idealHeight: 640)
+    }
+}
