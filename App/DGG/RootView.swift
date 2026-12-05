@@ -204,16 +204,12 @@ struct RootView: View {
             .fill(Color.primary.opacity(0.08))
             .frame(width: 1)
             .overlay {
-                Color.clear
-                    .frame(width: 9)
-                    .contentShape(.rect)
-                    .onHover { inside in
-                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                    }
-                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            chatWidth = min(max(total - value.location.x, 280), max(280, total - 320))
-                        })
+                // Wider than the line, reaching into both sides, so it's easy
+                // to catch from either one.
+                ChatDivider { x in
+                    chatWidth = min(max(total - x, 280), max(280, total - 320))
+                }
+                .frame(width: 11)
             }
             .zIndex(1)
     }

@@ -485,9 +485,12 @@ final class ChatListController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func hovered(_ event: NSEvent?) {
-        let hit = event.flatMap(target)
-        hovering = hit != nil
-        (hit == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+        let hit = event.flatMap(target) != nil
+        // Only on a change: setting the arrow on every move took the cursor
+        // back from the divider beside chat, which wants the resize arrows.
+        guard hit != hovering else { return }
+        hovering = hit
+        (hit ? NSCursor.pointingHand : NSCursor.arrow).set()
     }
 
     private func clicked(_ event: NSEvent) {
@@ -540,4 +543,91 @@ final class Item: NSMenuItem {
     required init(coder: NSCoder) { fatalError("not supported") }
 
     @objc private func fire() { run() }
+}
+
+/// The handle between the picture and chat: the resize cursor from either side,
+/// a blue line while it's under the pointer or being dragged, and the window x
+/// of the pointer as it moves.
+struct ChatDivider: NSViewRepresentable {
+    var onDrag: (CGFloat) -> Void
+
+    final class Handle: NSView {
+        var onDrag: (CGFloat) -> Void = { _ in }
+        private let line = CALayer()
+        private var hot = false { didSet { update() } }
+        private var dragging = false { didSet { update() } }
+        private var area: NSTrackingArea?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            line.opacity = 0
+            layer?.addSublayer(line)
+        }
+        required init?(coder: NSCoder) { fatalError("not supported") }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            line.frame = CGRect(x: bounds.midX - 1.5, y: 0, width: 3, height: bounds.height)
+            CATransaction.commit()
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let a = NSTrackingArea(rect: .zero,
+                                   options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a)
+            area = a
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+        override func cursorUpdate(with event: NSEvent) { NSCursor.resizeLeftRight.set() }
+        override func mouseEntered(with event: NSEvent) {
+            hot = true
+            NSCursor.resizeLeftRight.set()
+        }
+        override func mouseExited(with event: NSEvent) {
+            hot = false
+            if !dragging { NSCursor.arrow.set() }
+        }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            dragging = true
+            NSCursor.resizeLeftRight.set()
+        }
+        override func mouseDragged(with event: NSEvent) {
+            NSCursor.resizeLeftRight.set()
+            onDrag(event.locationInWindow.x)
+        }
+        override func mouseUp(with event: NSEvent) {
+            dragging = false
+            if !hot { NSCursor.arrow.set() }
+        }
+
+        private func update() {
+            let on = hot || dragging
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                line.backgroundColor = NSColor.controlAccentColor.cgColor
+            }
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(on ? 0.12 : 0.25)
+            line.opacity = on ? 1 : 0
+            CATransaction.commit()
+        }
+    }
+
+    func makeNSView(context: Context) -> Handle {
+        let v = Handle()
+        v.onDrag = onDrag
+        return v
+    }
+
+    func updateNSView(_ v: Handle, context: Context) { v.onDrag = onDrag }
 }
