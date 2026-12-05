@@ -139,7 +139,6 @@ struct WhispersView: View {
     /// Other links open over the conversation, so closing one leaves you
     /// where you were, ready to reply.
     @State private var webPage: WebPage?
-    @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = []
     @State private var newTo = ""
     @State private var asking = false
@@ -174,9 +173,6 @@ struct WhispersView: View {
                 ConversationView(vm: vm, emotes: emotes, onLink: follow, nick: nick)
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { asking = true } label: { Image(systemName: "square.and.pencil") }
                         .disabled(vm.accountName == nil)
@@ -195,6 +191,11 @@ struct WhispersView: View {
         }
         .webSheet($webPage)
         .onAppear { if let startWith, path.isEmpty { path = [startWith] } }
+        // The window stays open, so someone's card asking for a conversation
+        // goes straight to it.
+        .onChange(of: vm.whispersRequest) { _, _ in
+            if let startWith = vm.whispersStart { path = [startWith] }
+        }
         // Kept current on its own while it's open, so nothing needs pulling.
         .task {
             while !Task.isCancelled {

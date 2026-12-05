@@ -1465,8 +1465,12 @@ final class BigscreenViewModel {
     var whispersShown = false
     var whispersStart: String?
 
+    /// Counts each ask, so an open window can follow one to a conversation.
+    var whispersRequest = 0
+
     func openWhispers(with nick: String? = nil) {
         whispersStart = nick
+        whispersRequest += 1
         whispersShown = true
     }
 

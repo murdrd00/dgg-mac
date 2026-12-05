@@ -38,6 +38,20 @@ struct DGGApp: App {
         .defaultSize(width: 1280, height: 720)
         .commands { StreamCommands(vm: vm) }
 
+        // Its own window, like Settings, so a conversation stays open beside
+        // the stream rather than covering it.
+        Window("Whispers", id: "whispers") {
+            WhispersView(vm: vm, emotes: emotes, onLink: { word in
+                guard let ref = EmbedRef.scan(word).first else { return }
+                vm.isWatching = true
+                vm.select(ref)
+            }, startWith: vm.whispersStart)
+            .frame(minWidth: 380, idealWidth: 480, minHeight: 420, idealHeight: 620)
+            .glorpLook(vm.glorp.theme)
+        }
+        .defaultSize(width: 480, height: 620)
+        .windowResizability(.contentMinSize)
+
         Settings {
             SettingsView(vm: vm)
                 .glorpLook(vm.glorp.theme)
@@ -111,6 +125,7 @@ struct RootView: View {
     @State private var awake: NSObjectProtocol?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("chatWidth") private var chatWidth: Double = 380
 
     private let rank = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
@@ -184,12 +199,10 @@ struct RootView: View {
             }
         }
         .onReceive(catalogs) { _ in refreshCatalogs() }
-        .sheet(isPresented: Bindable(vm).whispersShown) {
-            WhispersView(vm: vm, emotes: emotes, onLink: { word in
-                vm.whispersShown = false
-                follow(word)
-            }, startWith: vm.whispersStart)
-            .frame(minWidth: 440, idealWidth: 480, minHeight: 520, idealHeight: 620)
+        .onChange(of: vm.whispersShown) { _, shown in
+            guard shown else { return }
+            vm.whispersShown = false
+            openWindow(id: "whispers")
         }
         .sheet(item: $card) { user in
             UserCard(nick: user.nick, vm: vm)
@@ -466,7 +479,11 @@ struct PinCard: View {
                 Image(systemName: "xmark").font(.caption2.weight(.bold))
                     .foregroundStyle(Color.primary.opacity(0.65))
                     .frame(width: 22, height: 22)
+                    .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .help("Unpin")
+            .accessibilityLabel("Unpin")
         }
         // Line height puts its slack above the text, so less padding goes on top
         // for the card to look even.
@@ -500,7 +517,11 @@ struct PollCard: View {
                         Image(systemName: "xmark").font(.caption2.weight(.bold))
                             .foregroundStyle(Color.primary.opacity(0.65))
                             .frame(width: 22, height: 22)
+                            .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .help("Hide Poll")
+                    .accessibilityLabel("Hide Poll")
                 }
                 HStack {
                     Text(summary(poll)).lineLimit(1)
