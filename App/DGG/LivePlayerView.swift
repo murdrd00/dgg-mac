@@ -55,6 +55,7 @@ struct LivePlayerView: NSViewRepresentable {
         }
 
         func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+            floatedOnLeave = false
             onPipChange(false)
         }
 
@@ -84,16 +85,32 @@ struct LivePlayerView: NSViewRepresentable {
             let float: (Notification) -> Void = { [weak self] _ in
                 MainActor.assumeIsolated { self?.floatIfLeaving() }
             }
+            let back: (Notification) -> Void = { [weak self] _ in
+                MainActor.assumeIsolated { self?.landIfBack() }
+            }
             leaveObservers = [
                 nc.addObserver(forName: NSWindow.willMiniaturizeNotification, object: window, queue: .main, using: float),
                 nc.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main, using: float),
+                nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main, using: back),
+                nc.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main, using: back),
             ]
         }
+
+        /// Floated by itself on leaving, rather than by the button. Only that
+        /// kind closes again on coming back, so leaving and returning is seamless.
+        private var floatedOnLeave = false
 
         private func floatIfLeaving() {
             guard floatsOnLeave, isCurrent, let pip, !pip.isPictureInPictureActive,
                   playerLayer.player?.timeControlStatus == .playing else { return }
+            floatedOnLeave = true
             pip.startPictureInPicture()
+        }
+
+        private func landIfBack() {
+            guard floatedOnLeave else { return }
+            floatedOnLeave = false
+            pip?.stopPictureInPicture()
         }
 
         func watchReadiness() {

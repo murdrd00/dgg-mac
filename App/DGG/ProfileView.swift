@@ -9,7 +9,7 @@ struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var card: ProfileCard?
     @State private var loaded = false
-    @State private var siteSignIn = false
+    @Environment(\.openWindow) private var openWindow
 
     private static let editPage = URL(string: "https://www.destiny.gg/profile")!
 
@@ -49,7 +49,7 @@ struct ProfileView: View {
                 if vm.site.signedIn {
                     LabeledContent("Whispers", value: "From your inbox")
                 } else {
-                    Button("Sign in on destiny.gg") { siteSignIn = true }
+                    Button("Sign in on destiny.gg") { openWindow(id: "site-signin") }
                 }
             } footer: {
                 if !vm.site.signedIn {
@@ -62,12 +62,6 @@ struct ProfileView: View {
                     vm.signOut()
                     dismiss()
                 }
-            }
-        }
-        .sheet(isPresented: $siteSignIn) {
-            SiteSignInView { cookies in
-                vm.signInOnSite(cookies)
-                siteSignIn = false
             }
         }
         .navigationTitle("Profile")

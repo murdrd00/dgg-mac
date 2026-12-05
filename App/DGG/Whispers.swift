@@ -244,6 +244,22 @@ struct ConversationView: View {
     let nick: String
     /// The same text object each redraw, or emotes would restart.
     @State private var cache = LineCache()
+    /// How far the bubbles are pulled aside to show their times, as in
+    /// Messages. Follows the drag, and springs back on letting go.
+    @State private var reveal: CGFloat = 0
+    @State private var revealing = false
+    private static let timeWidth: CGFloat = 64
+
+    /// Past the times' width it gives way, rather than stopping dead.
+    private func pull(_ distance: CGFloat) {
+        let d = max(0, distance)
+        reveal = d < Self.timeWidth ? d : Self.timeWidth + (d - Self.timeWidth) * 0.15
+    }
+
+    private func letGo() {
+        revealing = false
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) { reveal = 0 }
+    }
 
     private var messages: [WhisperBox.Message] {
         vm.whispers.conversations[nick.lowercased()]?.messages ?? []
@@ -266,6 +282,12 @@ struct ConversationView: View {
             .background((Look.theme.map { Color(nsColor: $0.bg) } ?? .clear).ignoresSafeArea())
             // The full history comes in after it opens: stay on the newest.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // Two fingers sideways on the trackpad slide the times in, as in
+            // Messages on the Mac.
+            .background(SidewaysSwipe(onPull: { distance in
+                revealing = true
+                pull(distance)
+            }, onEnd: letGo))
             .onChange(of: messages.last?.id) { _, id in
                 guard let id else { return }
                 withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: .bottom) }
@@ -322,6 +344,19 @@ struct ConversationView: View {
     }
 
     private func bubble(_ m: WhisperBox.Message, tail: Bool) -> some View {
+        bubbleBody(m, tail: tail)
+            .offset(x: -reveal)
+            .overlay(alignment: .trailing) {
+                Text(m.at, format: .dateTime.hour().minute())
+                    .font(.caption2).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .offset(x: Self.timeWidth - reveal)
+                    .opacity(Double(min(1, reveal / Self.timeWidth)))
+            }
+    }
+
+    private func bubbleBody(_ m: WhisperBox.Message, tail: Bool) -> some View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 60) }
             WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
@@ -493,5 +528,74 @@ extension Color {
     static var theirBubble: Color {
         Color(nsColor: Look.theme?.raised
               ?? .dynamic(light: NSColor(white: 0.9, alpha: 1), dark: NSColor(white: 0.17, alpha: 1)))
+    }
+}
+
+/// Watches two-finger sideways swipes over a view. A scroll view takes only
+/// up and down here, so the sideways part is free to use. Momentum after the
+/// fingers lift is ignored, so letting go always springs back.
+private struct SidewaysSwipe: NSViewRepresentable {
+    /// How far the fingers have moved left since the swipe began.
+    var onPull: (CGFloat) -> Void
+    var onEnd: () -> Void
+
+    func makeNSView(context: Context) -> Watcher { Watcher() }
+
+    func updateNSView(_ v: Watcher, context: Context) {
+        v.onPull = onPull
+        v.onEnd = onEnd
+    }
+
+    final class Watcher: NSView {
+        var onPull: (CGFloat) -> Void = { _ in }
+        var onEnd: () -> Void = {}
+        private var monitor: Any?
+        private var total: CGFloat = 0
+        private var tracking = false
+
+        // Never in the way of a click.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) ?? event }
+            }
+        }
+
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            guard event.window === window, event.momentumPhase.isEmpty else { return event }
+            switch event.phase {
+            case .began:
+                total = 0
+                tracking = false
+                return event
+            case .changed:
+                if !tracking {
+                    let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+                    guard inside, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { return event }
+                    tracking = true
+                }
+                // Which way the fingers went, whatever the scroll direction setting.
+                let fingers = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+                total -= fingers
+                onPull(total)
+                return nil
+            case .ended, .cancelled:
+                if tracking { onEnd() }
+                tracking = false
+                total = 0
+                return event
+            default:
+                return event
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }

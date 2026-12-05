@@ -239,8 +239,7 @@ struct PlayerArea: View {
         }
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
-        // A new stream starts unzoomed.
-        .onChange(of: vm.selected) { _, _ in resetZoom() }
+        // Zoom stays through a change of stream, until it's pinched back out.
         .onChange(of: size) { _, _ in pan = clamped(pan) }
         .windowButtons(visible: controls)
     }

@@ -52,10 +52,68 @@ struct DGGApp: App {
         .defaultSize(width: 480, height: 620)
         .windowResizability(.contentMinSize)
 
+        // A user's card, one window each, so it moves and closes like any
+        // other: the red button or Cmd-W. As a sheet it trapped the main window.
+        WindowGroup("Profile", id: "user", for: String.self) { $nick in
+            if let nick {
+                UserCard(nick: nick, vm: vm)
+                    .frame(minWidth: 360, idealWidth: 400, minHeight: 440, idealHeight: 660)
+                    .navigationTitle(nick)
+                    .glorpLook(vm.glorp.theme)
+            }
+        }
+        .defaultSize(width: 400, height: 660)
+        .windowResizability(.contentMinSize)
+
+        Window("Sign in to destiny.gg", id: "site-signin") {
+            SiteSignInWindow(vm: vm)
+        }
+        .windowResizability(.contentMinSize)
+
+        Window("Glorp sync", id: "glorp-signin") {
+            GlorpSignInWindow(vm: vm)
+        }
+        .windowResizability(.contentMinSize)
+
         Settings {
             SettingsView(vm: vm)
                 .glorpLook(vm.glorp.theme)
         }
+    }
+}
+
+/// destiny.gg's login in a window of its own, closed once it's done.
+struct SiteSignInWindow: View {
+    var vm: BigscreenViewModel
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        SiteSignInView { cookies in
+            vm.signInOnSite(cookies)
+            dismissWindow(id: "site-signin")
+        }
+    }
+}
+
+/// Glorp sync's sign-in. Closed before it finished, it stops waiting for it.
+struct GlorpSignInWindow: View {
+    var vm: BigscreenViewModel
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        Group {
+            if let url = vm.glorp.signInURL {
+                SiteSignInView(start: url, title: "Glorp sync")
+            } else {
+                Color.clear.frame(minWidth: 480, minHeight: 620)
+            }
+        }
+        // Reopened by macOS at launch with nothing to sign in to: go away.
+        .onAppear { if vm.glorp.signInURL == nil { dismissWindow(id: "glorp-signin") } }
+        .onChange(of: vm.glorp.nick) { _, nick in
+            if nick != nil { dismissWindow(id: "glorp-signin") }
+        }
+        .onDisappear { if vm.glorp.nick == nil { vm.glorp.cancelConnect() } }
     }
 }
 
@@ -204,10 +262,10 @@ struct RootView: View {
             vm.whispersShown = false
             openWindow(id: "whispers")
         }
-        .sheet(item: $card) { user in
-            UserCard(nick: user.nick, vm: vm)
-                .frame(width: 380)
-                .frame(minHeight: 420)
+        .onChange(of: card?.nick) { _, nick in
+            guard let nick else { return }
+            card = nil
+            openWindow(id: "user", value: nick)
         }
     }
 
@@ -823,8 +881,7 @@ struct Composer: View {
 struct SettingsView: View {
     @Bindable var vm: BigscreenViewModel
     @State private var key = ""
-    @State private var siteSignIn = false
-    @State private var glorpSignIn = false
+    @Environment(\.openWindow) private var openWindow
 
     private static let keyPage = URL(string: "https://www.destiny.gg/profile/developer")!
 
@@ -844,7 +901,7 @@ struct SettingsView: View {
                             LabeledContent("Profile", value: vm.accountLabel)
                         }
                     } else {
-                        Button("Sign in on destiny.gg") { siteSignIn = true }
+                        Button("Sign in on destiny.gg") { openWindow(id: "site-signin") }
                         DisclosureGroup("Use a Login Key instead") {
                             SecureField("Login Key", text: $key)
                                 .autocorrectionDisabled()
@@ -887,7 +944,7 @@ struct SettingsView: View {
                     } else {
                         Button("Connect") {
                             vm.glorp.connect()
-                            glorpSignIn = vm.glorp.signInURL != nil
+                            if vm.glorp.signInURL != nil { openWindow(id: "glorp-signin") }
                         }
                     }
                 } header: {
@@ -933,14 +990,16 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if !vm.ignored.isEmpty {
-                    Section("Ignored") {
-                        ForEach(vm.ignored.sorted(), id: \.self) { nick in
-                            HStack {
-                                Text(nick)
-                                Spacer()
-                                Button("Unignore") { vm.setIgnored(nick, false) }
-                            }
+                Section("Ignored") {
+                    if vm.ignored.isEmpty {
+                        Text("No one. Click a name in chat, then Ignore.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(vm.ignored.sorted(), id: \.self) { nick in
+                        HStack {
+                            Text(nick)
+                            Spacer()
+                            Button("Unignore") { vm.setIgnored(nick, false) }
                         }
                     }
                 }
@@ -956,22 +1015,6 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .themedForm(vm.glorp.theme)
-            .sheet(isPresented: $glorpSignIn, onDismiss: {
-                // Closed before it finished: stop waiting for it.
-                if vm.glorp.nick == nil { vm.glorp.cancelConnect() }
-            }) {
-                if let url = vm.glorp.signInURL {
-                    SiteSignInView(start: url, title: "Glorp sync")
-                }
-            }
-            // Signed in: the page has done its job.
-            .onChange(of: vm.glorp.nick) { _, nick in if nick != nil { glorpSignIn = false } }
-            .sheet(isPresented: $siteSignIn) {
-                SiteSignInView { cookies in
-                    vm.signInOnSite(cookies)
-                    siteSignIn = false
-                }
-            }
         }
         .frame(width: 460)
         .frame(minHeight: 520, idealHeight: 640)

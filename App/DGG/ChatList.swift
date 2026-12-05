@@ -91,6 +91,10 @@ final class ChatCell: NSView {
         return l
     }()
 
+    /// A line about you from someone watching something else. Still a little
+    /// greyed, but at the usual dimming it couldn't be read at all.
+    static let dimmedHighlight: CGFloat = 0.72
+
     func show(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat,
               dimmed: Bool, highlighted: Bool, stream: NSColor? = nil) {
         if boxed {
@@ -101,7 +105,7 @@ final class ChatCell: NSView {
         text.setWidth(width)
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         text.apply(s)
-        alphaValue = dimmed ? 0.32 : 1
+        alphaValue = dimmed ? (highlighted ? Self.dimmedHighlight : 0.32) : 1
         if self.highlighted != highlighted || self.stream != stream {
             self.highlighted = highlighted
             self.stream = stream
