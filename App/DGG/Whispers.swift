@@ -80,7 +80,12 @@ final class WhisperBox {
             c.unread = open == key ? 0 : r.unread
             if c.messages.isEmpty, let text = r.last, let at = r.at {
                 c.messages = [Message(text: text, at: at, mine: false)]
+            } else if r.unread > 0, let text = r.last, let at = r.at,
+                      at > (c.last?.at ?? .distantPast), c.last?.text != text {
+                // Something new for the list, before the conversation's opened.
+                c.messages.append(Message(text: text, at: at, mine: false))
             }
+            guard conversations[key] != c else { continue }
             conversations[key] = c
         }
         save()
@@ -105,7 +110,11 @@ final class WhisperBox {
             kept.id = old.remove(at: i).id
             return kept
         }
-        c.messages = Array((matched + extra).sorted { $0.at < $1.at }.suffix(Self.keep))
+        let merged = Array((matched + extra).sorted { $0.at < $1.at }.suffix(Self.keep))
+        // Checked every few seconds while open: a change only when there is one,
+        // or everything reading it redraws each time.
+        guard merged != c.messages || c.unread != 0 else { return }
+        c.messages = merged
         c.unread = 0
         conversations[key] = c
         save()
@@ -148,6 +157,7 @@ struct WhispersView: View {
                 }
                 ForEach(vm.whispers.list) { c in
                     NavigationLink(value: c.nick) { row(c) }
+                        .listRowBackground(Look.theme.map { Color(nsColor: $0.surface) })
                         .contextMenu {
                             Button("Delete Conversation", role: .destructive) { vm.whispers.delete(c.nick) }
                         }
@@ -157,6 +167,7 @@ struct WhispersView: View {
                     for i in at { vm.whispers.delete(list[i].nick) }
                 }
             }
+            .themedForm(Look.theme)
             .refreshable { await vm.refreshWhispers() }
             .navigationTitle("Whispers")
             .navigationDestination(for: String.self) { nick in
@@ -184,7 +195,13 @@ struct WhispersView: View {
         }
         .webSheet($webPage)
         .onAppear { if let startWith, path.isEmpty { path = [startWith] } }
-        .task { await vm.refreshWhispers() }
+        // Kept current on its own while it's open, so nothing needs pulling.
+        .task {
+            while !Task.isCancelled {
+                await vm.refreshWhispers()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
     }
 
     private func follow(_ word: String) {
@@ -245,6 +262,7 @@ struct ConversationView: View {
                 .padding(.horizontal, 12).padding(.vertical, 10)
             }
             .defaultScrollAnchor(.bottom)
+            .background((Look.theme.map { Color(nsColor: $0.bg) } ?? .clear).ignoresSafeArea())
             // The full history comes in after it opens: stay on the newest.
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onChange(of: messages.last?.id) { _, id in
@@ -255,14 +273,21 @@ struct ConversationView: View {
         .safeAreaInset(edge: .bottom) {
             // The same box as chat: autocomplete, the emote tray, hold to send.
             Composer(vm: vm, emotes: emotes, onSignIn: {}, whisperTo: nick)
-                .background(.bar)
+                .background { if let t = Look.theme { Color(nsColor: t.surface) } else { Rectangle().fill(.bar) } }
         }
         .navigationTitle(nick)
         .onAppear {
             vm.whispers.open = nick.lowercased()
             vm.whispers.markRead(nick)
         }
-        .task { await vm.loadConversation(nick) }
+        // Whispers you send from another device never come over chat, only
+        // from the site, so the open conversation asks it every few seconds.
+        .task {
+            while !Task.isCancelled {
+                await vm.loadConversation(nick)
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
         .onDisappear {
             if vm.whispers.open == nick.lowercased() { vm.whispers.open = nil }
             vm.whispers.markRead(nick)
@@ -298,7 +323,7 @@ struct ConversationView: View {
     private func bubble(_ m: WhisperBox.Message, tail: Bool) -> some View {
         HStack(spacing: 0) {
             if m.mine { Spacer(minLength: 60) }
-            WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation, size: vm.chatFontSize) {
+            WhisperText(attributed: cache.string(id: m.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
                 ChatFormat.whisper(m.text, from: m.mine ? (vm.accountName ?? "") : nick, mine: m.mine, emotes: emotes)
             }, onLink: onLink)
                 // Line height leaves its slack above the words, so less on top.
@@ -306,7 +331,7 @@ struct ConversationView: View {
                 .padding(.top, 6).padding(.bottom, 9)
                 .padding(.leading, m.mine ? 13 : 13 + Bubble.tail)
                 .padding(.trailing, m.mine ? 13 + Bubble.tail : 13)
-                .background(Bubble(mine: m.mine, tail: tail).fill(m.mine ? Color.dggBlue : Color(nsColor: .dynamic(light: NSColor(white: 0.9, alpha: 1), dark: NSColor(white: 0.17, alpha: 1)))))
+                .background(Bubble(mine: m.mine, tail: tail).fill(m.mine ? Color.mineBubble : Color.theirBubble))
             if !m.mine { Spacer(minLength: 60) }
         }
     }
@@ -333,8 +358,10 @@ struct Bubble: Shape {
             bottomTrailingRadius: mine ? corner : r,
             topTrailingRadius: r,
             style: .continuous).path(in: body)
-        // Drawn for the right side, then flipped for the left.
-        let x = body.maxX, y = body.maxY
+        // Drawn for the right side, then flipped for the left. Flipped, the
+        // bubble's left edge lands on the right one's, which is short of
+        // the box's edge by the tail's room.
+        let x = mine ? body.maxX : rect.maxX - Self.tail, y = body.maxY
         var t = Path()
         t.move(to: CGPoint(x: x, y: y - 14))
         t.addCurve(to: CGPoint(x: x + Self.tail, y: y),
@@ -460,4 +487,10 @@ enum SiteInbox {
 extension Color {
     /// destiny.gg's blue, for what you sent.
     static let dggBlue = Color(red: 0.11, green: 0.42, blue: 0.75)
+    /// Yours in the theme's own colour, theirs in its cards'.
+    static var mineBubble: Color { Look.theme.map { Color(nsColor: $0.action) } ?? dggBlue }
+    static var theirBubble: Color {
+        Color(nsColor: Look.theme?.raised
+              ?? .dynamic(light: NSColor(white: 0.9, alpha: 1), dark: NSColor(white: 0.17, alpha: 1)))
+    }
 }

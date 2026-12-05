@@ -81,9 +81,18 @@ final class ChatCell: NSView {
     }
 
     private var highlighted = false
+    /// Glorp's highlight for the stream this line's sender watches.
+    private var stream: NSColor?
+
+    /// The left edge of a line Glorp highlights, or a mention in a Glorp theme.
+    private lazy var bar: CALayer = {
+        let l = CALayer()
+        layer?.addSublayer(l)
+        return l
+    }()
 
     func show(_ s: NSAttributedString, width: CGFloat, height: CGFloat, top: CGFloat,
-              dimmed: Bool, highlighted: Bool) {
+              dimmed: Bool, highlighted: Bool, stream: NSColor? = nil) {
         if boxed {
             box.isHidden = true
             megaphone.isHidden = true
@@ -93,8 +102,9 @@ final class ChatCell: NSView {
         text.frame = CGRect(x: ChatListController.inset, y: top, width: width, height: height)
         text.apply(s)
         alphaValue = dimmed ? 0.32 : 1
-        if self.highlighted != highlighted {
+        if self.highlighted != highlighted || self.stream != stream {
             self.highlighted = highlighted
+            self.stream = stream
             needsDisplay = true
         }
     }
@@ -103,7 +113,15 @@ final class ChatCell: NSView {
 
     override func updateLayer() {
         // Resolved here so the highlight follows light and dark.
-        layer?.backgroundColor = highlighted ? ChatText.highlight.cgColor : nil
+        layer?.backgroundColor = highlighted ? ChatText.highlight.cgColor
+            : stream?.withAlphaComponent(0.18).cgColor
+        let edge = stream ?? (highlighted ? Look.theme?.mentionBar : nil)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bar.isHidden = edge == nil
+        bar.backgroundColor = edge?.cgColor
+        bar.frame = CGRect(x: 0, y: 0, width: 3, height: bounds.height)
+        CATransaction.commit()
     }
 
     func target(at point: CGPoint) -> ChatTextView.Target? {
@@ -186,6 +204,7 @@ final class ChatListController: NSViewController, NSTableViewDataSource, NSTable
     private var scrollingByCode = false
     private var layoutWidth: CGFloat = 0
     private var generation = -1
+    private var looks = 0
     private var fontSize = 0.0
     private var rowStyle = 0
 
@@ -294,8 +313,10 @@ final class ChatListController: NSViewController, NSTableViewDataSource, NSTable
         // which caps them, and arrive together on coming back.
         guard view.window?.occlusionState.contains(.visible) == true else { return }
         if following, !holding { vm.flush() }
-        if generation != emotes.generation || fontSize != vm.chatFontSize || rowStyle != vm.rowStyle {
+        if generation != emotes.generation || fontSize != vm.chatFontSize || rowStyle != vm.rowStyle
+            || looks != vm.glorp.looks {
             generation = emotes.generation
+            looks = vm.glorp.looks
             fontSize = vm.chatFontSize
             rowStyle = vm.rowStyle
             ChatText.size = fontSize
@@ -401,8 +422,14 @@ final class ChatListController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Rows
 
+    /// Glorp's highlight for chat from people watching a stream.
+    private func streamColor(_ item: ChatItem) -> NSColor? {
+        guard case .message(let dl) = item, let hex = vm.glorp.highlight(dl.line.watching) else { return nil }
+        return ChatText.uiColor(hex: hex)
+    }
+
     private func text(_ item: ChatItem) -> NSAttributedString {
-        lines.string(id: item.id, generation: emotes.generation, size: vm.chatFontSize) {
+        lines.string(id: item.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
             ChatFormat.attributed(item, emotes: emotes)
         }
     }
@@ -438,7 +465,7 @@ final class ChatListController: NSViewController, NSTableViewDataSource, NSTable
             c.showBoxed(text(item), width: textWidth, height: height(id) - gap * 2, top: gap)
         } else {
             c.show(text(item), width: textWidth, height: height(id) - Self.rowGap, top: Self.rowGap / 2,
-                   dimmed: dimmed, highlighted: vm.isHighlighted(item))
+                   dimmed: dimmed, highlighted: vm.isHighlighted(item), stream: streamColor(item))
         }
         return c
     }

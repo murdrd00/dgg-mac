@@ -23,10 +23,7 @@ struct DGGApp: App {
     var body: some Scene {
         Window("DGG", id: "main") {
             RootView(vm: vm, emotes: emotes)
-                .tint(Color(nsColor: .dynamic(
-                    // The light blue from the icon, deeper on a light page.
-                    light: NSColor(red: 0.05, green: 0.42, blue: 0.78, alpha: 1),
-                    dark: NSColor(red: 0.36, green: 0.68, blue: 0.95, alpha: 1))))
+                .glorpLook(vm.glorp.theme)
                 .onOpenURL { url in
                     // dgg://watch?ref=%23kick/destiny
                     let ref = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -43,6 +40,7 @@ struct DGGApp: App {
 
         Settings {
             SettingsView(vm: vm)
+                .glorpLook(vm.glorp.theme)
         }
     }
 }
@@ -92,10 +90,12 @@ struct StreamCommands: Commands {
 
 extension Color {
     /// The page behind chat.
-    static let page = Color(nsColor: .dynamic(light: .windowBackgroundColor,
-                                              dark: NSColor(white: 0.06, alpha: 1)))
+    static var page: Color {
+        Color(nsColor: Look.theme?.bg ?? .dynamic(light: .windowBackgroundColor,
+                                                   dark: NSColor(white: 0.06, alpha: 1)))
+    }
     /// Pills, cards and fields, a step off the page in either mode.
-    static let raised = Color.primary.opacity(0.08)
+    static var raised: Color { Look.theme.map { Color(nsColor: $0.raised) } ?? Color.primary.opacity(0.08) }
 }
 
 /// Who the user card is open for.
@@ -246,6 +246,7 @@ struct RootView: View {
         let env = ProcessInfo.processInfo.environment
         if let nick = env["DGG_TEST_SIGNED_IN"] { vm.pretendToSignIn(as: nick) }
         if env["DGG_TEST_POLL"] != nil { vm.runFakePoll() }
+        if let theme = env["DGG_TEST_THEME"] { vm.glorp.pretendTheme(theme) }
         if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
         if let host = env["DGG_TEST_PRIMETIME"].flatMap({ EmbedRef.scan($0).first }) { vm.runFakePrimetime(host) }
         if let ref = env["DGG_TEST_WATCH"].flatMap({ EmbedRef.scan($0).first }) { watch(ref) }
@@ -444,7 +445,7 @@ struct PinCard: View {
     private var collapsed: CGFloat { (vm.chatFontSize * 1.62).rounded() * 2 }
 
     private var text: NSAttributedString {
-        cache.string(id: pin.id, generation: emotes.generation, size: vm.chatFontSize) {
+        cache.string(id: pin.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
             ChatFormat.attributed(.message(pin), emotes: emotes)
         }
     }
@@ -850,7 +851,9 @@ struct SettingsView: View {
                     if let nick = vm.glorp.nick {
                         LabeledContent("Syncing as", value: nick)
                         HStack {
-                            Button("Sync Now") { Task { await vm.glorp.sync() } }
+                            Button(vm.glorp.syncing ? "Syncing…" : "Sync Now") { Task { await vm.glorp.sync() } }
+                                .disabled(vm.glorp.syncing)
+                            if vm.glorp.syncing { ProgressView().controlSize(.small) }
                             Button("Disconnect", role: .destructive) { Task { await vm.glorp.disconnect() } }
                         }
                     } else if vm.glorp.signInURL != nil {
@@ -869,7 +872,8 @@ struct SettingsView: View {
                 } header: {
                     Text("Glorp sync")
                 } footer: {
-                    Text("Name icons, hidden phrases, hidden flairs and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                    Text("Name icons, hidden phrases and flairs, stream rules, your phone's theme and colours, and other embeds' chat, shared with Glorp, the app and userscript by StrawWaffle. Sync runs on his server, used with his permission."
+                         + (vm.glorp.nick == nil ? "" : "\n\nEach setting goes whichever way it last changed: change it here and it goes to Glorp, change it in Glorp and it comes here. This syncs by itself every 5 minutes and after a change.")
                          + (vm.glorp.status.map { "\n\n" + $0 } ?? ""))
                         .foregroundStyle(.secondary)
                 }
@@ -881,6 +885,18 @@ struct SettingsView: View {
                     Toggle("Darken other embeds' chat", isOn: $vm.darkensOtherEmbeds)
                     Toggle("Black behind chat", isOn: $vm.oledBlack)
                     Toggle("Whisper notifications", isOn: $vm.whisperAlerts)
+                }
+
+                Section {
+                    Picker("Theme", selection: Binding(
+                        get: { vm.glorp.theme?.id ?? "Destiny" },
+                        set: { vm.glorp.themeName = $0 })) {
+                        ForEach(GlorpTheme.choices, id: \.id) { Text($0.label).tag($0.id) }
+                    }
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Themes from Glorp, by StrawWaffle. With Glorp sync on, this is Glorp's Phone and tablet look, so it changes there too.")
                 }
 
                 Section {
@@ -918,6 +934,7 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            .themedForm(vm.glorp.theme)
             .sheet(isPresented: $glorpSignIn, onDismiss: {
                 // Closed before it finished: stop waiting for it.
                 if vm.glorp.nick == nil { vm.glorp.cancelConnect() }
