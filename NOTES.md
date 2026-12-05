@@ -31,7 +31,14 @@ Highlight and Ignore; a link for Open and Copy Link.
   next embed's name; only going far enough switches. A mouse wheel's sideways
   clicks are ignored, because they'd switch by accident.
 - Moving the pointer shows the controls; they and the pointer hide after 2.5s.
-  A click toggles them, a double click goes full screen.
+  A click toggles them, a double click goes full screen. The controls sit on the
+  same line as the window's own buttons, like a title bar: the stream's name
+  just after them, the buttons and close at the far end. The window's buttons
+  come and go with them, as in QuickTime.
+- Pinch zooms the picture about the fingers, up to 5x, and a two-finger double
+  tap goes to 2x and back. Zoomed, two fingers move the picture instead of
+  switching stream, never past its edge. It stays inside the player, so chat
+  beside it is never covered, and a new stream starts unzoomed.
 - Once the picture has been clicked, ← → switch embeds, space pauses, F is full
   screen. The Stream menu has the same with ⌥⌘ ← →, ⌥⌘P and ⇧⌘A (audio only),
   for while typing.

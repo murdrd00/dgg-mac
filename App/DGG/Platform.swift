@@ -51,3 +51,46 @@ enum Screen {
 func endEditing() {
     NSApp.keyWindow?.makeFirstResponder(nil)
 }
+
+extension View {
+    /// Shows or hides the window's close, minimize and zoom buttons, as video
+    /// players do: they come and go with the picture's controls.
+    func windowButtons(visible: Bool) -> some View {
+        background(WindowButtons(visible: visible))
+    }
+}
+
+private struct WindowButtons: NSViewRepresentable {
+    let visible: Bool
+
+    /// Puts the buttons back when the picture goes, whatever they were.
+    final class Watcher: NSView {
+        weak var host: NSWindow?
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { WindowButtons.set(host, true) }
+            super.viewWillMove(toWindow: newWindow)
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { host = window }
+        }
+    }
+
+    func makeNSView(context: Context) -> Watcher { Watcher() }
+
+    func updateNSView(_ v: Watcher, context: Context) {
+        let visible = visible
+        DispatchQueue.main.async { Self.set(v.window, visible) }
+    }
+
+    static func set(_ window: NSWindow?, _ visible: Bool) {
+        guard let window else { return }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let b = window.standardWindowButton(kind) else { continue }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                b.animator().alphaValue = visible ? 1 : 0
+            }
+        }
+    }
+}

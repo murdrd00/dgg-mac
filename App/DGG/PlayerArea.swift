@@ -171,6 +171,11 @@ struct PlayerArea: View {
     @State private var controls = false
     @State private var hideControls: Task<Void, Never>?
     @State private var overControls = false
+    /// Pinch zoom: how far in, and where the picture has been moved to while
+    /// zoomed. Kept inside the player, so chat beside it is never covered.
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @State private var size: CGSize = .zero
     @Environment(\.openURL) private var openURL
 
     private static let toSwitch: CGFloat = 110
@@ -196,13 +201,19 @@ struct PlayerArea: View {
         ZStack {
             Color.black
             picture
-                .offset(x: stretch)
+                .scaleEffect(zoom)
+                .offset(x: pan.width + stretch, y: pan.height)
             PlayerSurface(
+                zoomed: zoom > 1,
                 onSwipe: { drag = $0 },
                 onSwipeEnd: endSwipe,
                 onClick: toggleControls,
                 onMove: pokeControls,
-                onKey: key)
+                onKey: key,
+                onZoom: zoom(by:at:),
+                onZoomEnd: settleZoom,
+                onSmartZoom: smartZoom(at:),
+                onPan: panBy)
             if let next = neighbour {
                 nextLabel(next)
             }
@@ -214,8 +225,70 @@ struct PlayerArea: View {
                 errorCard("No picture from this stream yet.")
             }
             if controls { controlsLayer.transition(.opacity) }
+            if zoom > 1 {
+                Text("\(Int((zoom * 100).rounded()))%")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.black.opacity(0.5), in: .capsule)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(12)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
         .clipped()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        // A new stream starts unzoomed.
+        .onChange(of: vm.selected) { _, _ in resetZoom() }
+        .onChange(of: size) { _, _ in pan = clamped(pan) }
+        .windowButtons(visible: controls)
+    }
+
+    // MARK: - Zoom
+
+    private static let maxZoom: CGFloat = 5
+
+    /// Follows the pinch, about the point under the fingers.
+    private func zoom(by factor: CGFloat, at point: CGPoint) {
+        let next = min(max(zoom * factor, 0.85), Self.maxZoom)
+        let change = next / zoom
+        // `point` is from the top left; the zoom works about the middle.
+        let p = CGSize(width: point.x - size.width / 2, height: point.y - size.height / 2)
+        pan = CGSize(width: p.width - (p.width - pan.width) * change,
+                     height: p.height - (p.height - pan.height) * change)
+        zoom = next
+        // Past fully out it gives a little, then springs back on letting go.
+        if zoom >= 1 { pan = clamped(pan) }
+    }
+
+    private func settleZoom() {
+        withAnimation(.snappy(duration: 0.25)) {
+            if zoom < 1.04 { resetZoom() } else { pan = clamped(pan) }
+        }
+    }
+
+    /// A two-finger double tap: in to twice, about that point, or back out.
+    private func smartZoom(at point: CGPoint) {
+        withAnimation(.snappy(duration: 0.3)) {
+            if zoom > 1 { resetZoom() } else { zoom(by: 2, at: point) }
+        }
+    }
+
+    private func panBy(_ dx: CGFloat, _ dy: CGFloat) {
+        pan = clamped(CGSize(width: pan.width + dx, height: pan.height + dy))
+    }
+
+    /// Never past the picture's edge.
+    private func clamped(_ p: CGSize) -> CGSize {
+        let x = max(0, (zoom - 1) * size.width / 2)
+        let y = max(0, (zoom - 1) * size.height / 2)
+        return CGSize(width: min(max(p.width, -x), x), height: min(max(p.height, -y), y))
+    }
+
+    private func resetZoom() {
+        zoom = 1
+        pan = .zero
     }
 
     @ViewBuilder
@@ -304,10 +377,9 @@ struct PlayerArea: View {
     private var controlsLayer: some View {
         VStack {
             HStack(spacing: 8) {
-                roundButton("xmark", help: "Close stream", action: onClose)
                 if let ref = vm.selected {
                     Text(vm.name(for: ref))
-                        .font(.headline).foregroundStyle(.white)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.6), radius: 4)
                         .lineLimit(1)
                 }
@@ -333,12 +405,16 @@ struct PlayerArea: View {
                 roundButton(vm.chatShown ? "sidebar.trailing" : "sidebar.right", help: vm.chatShown ? "Hide chat" : "Show chat") {
                     withAnimation(.snappy(duration: 0.25)) { vm.chatShown.toggle() }
                 }
+                roundButton("xmark", help: "Close stream", action: onClose)
             }
-            // Clear of the window's own buttons.
-            .padding(.leading, 70)
+            // On the same line as the window's own buttons, as a title bar:
+            // the name just after them, the rest at the far end.
+            .frame(height: 28)
+            .padding(.leading, 78)
+            .padding(.trailing, 8)
+            .padding(.top, 2)
             Spacer()
         }
-        .padding(10)
         .background(alignment: .top) {
             LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
                 .frame(height: 90)
@@ -369,14 +445,15 @@ struct PlayerArea: View {
     private func roundButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
+                .frame(width: 26, height: 26)
                 .background(.black.opacity(0.5), in: .circle)
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private func endSwipe(_ total: CGFloat, _ velocity: CGFloat) {
@@ -438,9 +515,9 @@ private struct VolumeControl: View {
                 vm.volume = vm.volume > 0 ? 0 : 1
             } label: {
                 Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 26, height: 26)
                     .contentShape(.circle)
             }
             .buttonStyle(.plain)
@@ -457,11 +534,17 @@ private struct VolumeControl: View {
 struct PlayerSurface: NSViewRepresentable {
     enum Key { case left, right, space, fullScreen }
 
+    /// Zoomed in, two fingers move the picture rather than switch stream.
+    var zoomed: Bool
     var onSwipe: (CGFloat) -> Void
     var onSwipeEnd: (CGFloat, CGFloat) -> Void
     var onClick: () -> Void
     var onMove: () -> Void
     var onKey: (Key) -> Void
+    var onZoom: (CGFloat, CGPoint) -> Void
+    var onZoomEnd: () -> Void
+    var onSmartZoom: (CGPoint) -> Void
+    var onPan: (CGFloat, CGFloat) -> Void
 
     final class Surface: NSView {
         var parent: PlayerSurface?
@@ -471,6 +554,17 @@ struct PlayerSurface: NSViewRepresentable {
         private var area: NSTrackingArea?
 
         override var acceptsFirstResponder: Bool { true }
+        override var isFlipped: Bool { true }
+
+        override func magnify(with event: NSEvent) {
+            let p = convert(event.locationInWindow, from: nil)
+            parent?.onZoom(1 + event.magnification, p)
+            if event.phase == .ended || event.phase == .cancelled { parent?.onZoomEnd() }
+        }
+
+        override func smartMagnify(with event: NSEvent) {
+            parent?.onSmartZoom(convert(event.locationInWindow, from: nil))
+        }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func updateTrackingAreas() {
@@ -504,6 +598,11 @@ struct PlayerSurface: NSViewRepresentable {
         }
 
         override func scrollWheel(with event: NSEvent) {
+            if parent?.zoomed == true {
+                // Any scrolling, momentum included, moves the zoomed picture.
+                parent?.onPan(event.scrollingDeltaX, event.scrollingDeltaY)
+                return
+            }
             // Only trackpad gestures, which have phases; a mouse wheel's
             // sideways clicks would switch streams by accident.
             if event.phase == .began {
