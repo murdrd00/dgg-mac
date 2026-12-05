@@ -40,6 +40,7 @@ final class SiteSession {
     }
 
     func clear() {
+        SignInBrowser.reset()
         cookies = [:]
         Store.save(cookies)
         signedIn = false
@@ -104,15 +105,21 @@ final class SiteSession {
 /// destiny.gg's own login page, in the app. It's done once the site lets
 /// these cookies into the inbox, which only a signed-in visitor gets.
 struct SiteSignInView: View {
-    var onDone: ([HTTPCookie]) -> Void
+    /// Where it starts. destiny.gg's login, unless it's another sign-in that
+    /// goes through destiny.gg, like Glorp sync's.
+    var start = URL(string: "https://www.destiny.gg/login")!
+    var title = "destiny.gg"
+    /// Called once the site's own sign-in has worked. Nil for a page that
+    /// says by other means when it's done.
+    var onDone: (([HTTPCookie]) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var loading = true
 
     var body: some View {
         NavigationStack {
-            SignInWebView(loading: $loading, onDone: onDone)
+            SignInWebView(start: start, loading: $loading, onDone: onDone)
                 .frame(minWidth: 480, minHeight: 620)
-                .navigationTitle("destiny.gg")
+                .navigationTitle(title)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { dismiss() }
@@ -125,21 +132,29 @@ struct SiteSignInView: View {
     }
 }
 
+/// The one browser for signing in: destiny.gg's login and Glorp sync's share it,
+/// so signing in once on destiny.gg carries over to the other. Nothing is kept
+/// once the app quits, and signing out empties it.
+@MainActor
+enum SignInBrowser {
+    private(set) static var store = WKWebsiteDataStore.nonPersistent()
+    static func reset() { store = .nonPersistent() }
+}
+
 private struct SignInWebView: NSViewRepresentable {
+    let start: URL
     @Binding var loading: Bool
-    var onDone: ([HTTPCookie]) -> Void
-    private static let login = URL(string: "https://www.destiny.gg/login")!
+    var onDone: (([HTTPCookie]) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Starts signed out every time, and keeps nothing once it closes.
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = SignInBrowser.store
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
-        web.load(URLRequest(url: Self.login))
+        web.load(URLRequest(url: start))
         return web
     }
 
@@ -167,14 +182,14 @@ private struct SignInWebView: NSViewRepresentable {
 
         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
             parent.loading = false
-            guard !done, let host = web.url?.host, host.hasSuffix("destiny.gg") else { return }
+            guard !done, parent.onDone != nil, let host = web.url?.host, host.hasSuffix("destiny.gg") else { return }
             web.configuration.websiteDataStore.httpCookieStore.getAllCookies { all in
                 let mine = all.filter { $0.domain.hasSuffix("destiny.gg") }
                 guard !mine.isEmpty else { return }
                 Task { @MainActor in
                     guard !self.done, await Self.signedIn(mine) else { return }
                     self.done = true
-                    self.parent.onDone(mine)
+                    self.parent.onDone?(mine)
                 }
             }
         }

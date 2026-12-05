@@ -221,7 +221,7 @@ struct RootView: View {
     private func chatColumn(topInset: Bool) -> some View {
         VStack(spacing: 0) {
             // Room for the window's buttons when chat runs to the left edge.
-            EmbedStrip(vm: vm, onPick: watch, onSettings: { openSettings() })
+            EmbedStrip(vm: vm, onPick: watch)
                 .padding(.leading, topInset ? 70 : 0)
                 .padding(.top, 2)
             if let post = vm.shownXPost {
@@ -286,7 +286,6 @@ struct RootView: View {
 struct EmbedStrip: View {
     var vm: BigscreenViewModel
     var onPick: (EmbedRef) -> Void
-    var onSettings: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -337,13 +336,10 @@ struct EmbedStrip: View {
                         }
                     }
             }
+            .buttonStyle(.plain)
+            .help("Whispers")
             .accessibilityLabel(vm.whispers.unread > 0 ? "Whispers, \(vm.whispers.unread) unread" : "Whispers")
-            Button(action: onSettings) {
-                Image(systemName: "gearshape.fill")
-                    .foregroundStyle(Color.primary.opacity(0.65))
-                    .frame(width: 34, height: 34)
-            }
-            .padding(.trailing, 4)
+            .padding(.trailing, 6)
         }
         .frame(height: 44)
     }
@@ -810,6 +806,7 @@ struct SettingsView: View {
     @Bindable var vm: BigscreenViewModel
     @State private var key = ""
     @State private var siteSignIn = false
+    @State private var glorpSignIn = false
 
     private static let keyPage = URL(string: "https://www.destiny.gg/profile/developer")!
 
@@ -870,7 +867,7 @@ struct SettingsView: View {
                     } else {
                         Button("Connect") {
                             vm.glorp.connect()
-                            if let url = vm.glorp.signInURL { NSWorkspace.shared.open(url) }
+                            glorpSignIn = vm.glorp.signInURL != nil
                         }
                     }
                 } header: {
@@ -925,6 +922,16 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            .sheet(isPresented: $glorpSignIn, onDismiss: {
+                // Closed before it finished: stop waiting for it.
+                if vm.glorp.nick == nil { vm.glorp.cancelConnect() }
+            }) {
+                if let url = vm.glorp.signInURL {
+                    SiteSignInView(start: url, title: "Glorp sync")
+                }
+            }
+            // Signed in: the page has done its job.
+            .onChange(of: vm.glorp.nick) { _, nick in if nick != nil { glorpSignIn = false } }
             .sheet(isPresented: $siteSignIn) {
                 SiteSignInView { cookies in
                     vm.signInOnSite(cookies)

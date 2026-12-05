@@ -54,8 +54,16 @@ C). Pausing an AV1 stream stops it, and play starts again at live.
 ## Links
 
 Links open in the default browser, which has the user's sign-ins. DinkDonk polls
-open in a small floating window instead, so chat stays usable beside it. Glorp
-sign-in also goes through the browser; the app polls until it finishes.
+open in a small floating window instead, so chat stays usable beside it.
+
+Signing in on destiny.gg and connecting Glorp sync both open in the app's own
+sign-in window, which shares one browser (`SignInBrowser`) for the app's run, so
+signing in on destiny.gg once carries over to Glorp's page. Nothing is kept after
+quitting, and signing out empties it. The Glorp window closes itself once sync
+connects; closing it early stops the wait.
+
+Settings has no button in the window: it's in the app menu and ⌘,, as on any Mac
+app. "Sign in to chat" under chat still opens it.
 
 ## Left out from iPhone
 
