@@ -1513,7 +1513,12 @@ final class BigscreenViewModel {
             var many: [WhisperBox.Message] = []
             for i in 0..<30 {
                 let at = Date().addingTimeInterval(-Double(36000 - i * 600))
-                many.append(WhisperBox.Message(text: "older message \(i) PepeLaugh", at: at, mine: i % 3 == 0))
+                // Some long enough to wrap, as real history has, which is
+                // where a bubble once came out shorter than its text.
+                let text = i % 4 == 1
+                    ? "older message \(i): a longer one that wraps onto a few lines in the bubble, the way a real conversation's history does PepeLaugh"
+                    : "older message \(i) PepeLaugh"
+                many.append(WhisperBox.Message(text: text, at: at, mine: i % 3 == 0))
             }
             whispers.mergeConversation(nick, many + (whispers.conversations["nightowl"]?.messages ?? []))
             return
@@ -1889,6 +1894,13 @@ final class BigscreenViewModel {
                 var line = display(ChatLine(nick: "", features: [], text: text, at: Date(), watching: nil))
                 line.broadcast = true
                 append([line])
+            }
+        }
+        // `DGG_STAGE_WHISPERS=open` opens the conversation by itself.
+        if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] == "open" {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                self?.openWhispers(with: "nightowl")
             }
         }
         if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, whispers.list.isEmpty {
