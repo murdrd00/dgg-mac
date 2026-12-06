@@ -52,6 +52,14 @@ struct DGGApp: App {
         .defaultSize(width: 480, height: 620)
         .windowResizability(.contentMinSize)
 
+        Window("Mentions", id: "mentions") {
+            MentionsView(vm: vm, emotes: emotes)
+                .frame(minWidth: 360, idealWidth: 460, minHeight: 360, idealHeight: 620)
+                .glorpLook(vm.glorp.theme)
+        }
+        .defaultSize(width: 460, height: 620)
+        .windowResizability(.contentMinSize)
+
         // A user's card, one window each, so it moves and closes like any
         // other: the red button or Cmd-W. As a sheet it trapped the main window.
         WindowGroup("Profile", id: "user", for: String.self) { $nick in
@@ -121,6 +129,7 @@ struct GlorpSignInWindow: View {
 /// clicked; these are for anywhere, including while typing.
 struct StreamCommands: Commands {
     var vm: BigscreenViewModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandMenu("Stream") {
@@ -141,9 +150,13 @@ struct StreamCommands: Commands {
                 .disabled(vm.selected == nil || vm.audioMode)
             Toggle("Show Chat", isOn: Bindable(vm).chatShown)
                 .keyboardShortcut("c", modifiers: [.command, .shift])
+            Toggle("Chat on Left", isOn: Binding(get: { vm.chatSide == .left },
+                                                 set: { vm.chatSide = $0 ? .left : .right }))
             Divider()
             Button("Whispers") { vm.openWhispers() }
                 .keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Mentions") { openWindow(id: "mentions") }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
             Button("Close Stream") {
                 vm.isWatching = false
                 vm.stopPlayback()
@@ -207,12 +220,18 @@ struct RootView: View {
                         chatColumn(topInset: false)
                     }
                 } else {
+                    let left = vm.chatSide == .left && hasPicture
+                    if showsChat, left {
+                        chatColumn(topInset: true)
+                            .frame(width: min(chatWidth, box.size.width - 320))
+                        divider(box.size.width, left: true)
+                    }
                     if hasPicture {
-                        PlayerArea(vm: vm, onClose: close)
+                        PlayerArea(vm: vm, onClose: close, leadsWindow: !(showsChat && left))
                             .ignoresSafeArea()
                     }
-                    if showsChat {
-                        if hasPicture { divider(box.size.width) }
+                    if showsChat, !left {
+                        if hasPicture { divider(box.size.width, left: false) }
                         chatColumn(topInset: !hasPicture)
                             .frame(width: hasPicture ? min(chatWidth, box.size.width - 320) : nil)
                     }
@@ -270,7 +289,7 @@ struct RootView: View {
     }
 
     /// Drag to give chat more or less room. Remembered.
-    private func divider(_ total: CGFloat) -> some View {
+    private func divider(_ total: CGFloat, left: Bool) -> some View {
         Rectangle()
             .fill(Color.primary.opacity(0.08))
             .frame(width: 1)
@@ -278,7 +297,8 @@ struct RootView: View {
                 // Wider than the line, reaching into both sides, so it's easy
                 // to catch from either one.
                 ChatDivider { x in
-                    chatWidth = min(max(total - x, 280), max(280, total - 320))
+                    let w = left ? x : total - x
+                    chatWidth = min(max(w, 280), max(280, total - 320))
                 }
                 .frame(width: 11)
             }
@@ -690,6 +710,8 @@ struct Composer: View {
     var whisperTo: String? = nil
 
     @State private var draft = ""
+    /// Which sent message ↑ has reached, counting back from the latest.
+    @State private var recalled: Int?
     @FocusState private var typing: Bool
     @State private var trayOpen = false
     /// Held emotes, first in the tray. Kept as one comma-separated string.
@@ -773,8 +795,15 @@ struct Composer: View {
                     complete(first)
                     return .handled
                 }
+                // ↑ and ↓ step through what you've sent, as in a terminal or
+                // Glorp, from an empty field or one already recalled.
+                .onKeyPress(.upArrow) { recall(1) }
+                .onKeyPress(.downArrow) { recall(-1) }
                 .onChange(of: draft) { _, new in
                     if new.count > Self.longest { draft = String(new.prefix(Self.longest)) }
+                    // Edited after recalling: it's a new message now.
+                    let list = vm.sentDrafts
+                    if let r = recalled, r <= list.count, new != list[list.count - r] { recalled = nil }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.raised, in: .rect(cornerRadius: 16))
@@ -887,7 +916,28 @@ struct Composer: View {
 
     private func send() {
         let text = whisperTo.map { "/w \($0) \(draft)" } ?? draft
-        if vm.send(text) { draft = "" }
+        let sent = draft
+        if vm.send(text) {
+            if vm.sentDrafts.last != sent { vm.sentDrafts.append(sent) }
+            if vm.sentDrafts.count > 50 { vm.sentDrafts.removeFirst() }
+            draft = ""
+            recalled = nil
+        }
+    }
+
+    private func recall(_ step: Int) -> KeyPress.Result {
+        let list = vm.sentDrafts
+        guard !list.isEmpty, recalled != nil || draft.isEmpty, step > 0 || recalled != nil else { return .ignored }
+        let next = (recalled ?? 0) + step
+        if next <= 0 {
+            recalled = nil
+            draft = ""
+        } else {
+            let at = min(next, list.count)
+            recalled = at
+            draft = list[list.count - at]
+        }
+        return .handled
     }
 }
 
@@ -973,8 +1023,13 @@ struct SettingsView: View {
                     LabeledContent("Text size") {
                         Stepper("\(Int(vm.chatFontSize))", value: $vm.chatFontSize, in: 12...22)
                     }
+                    Picker("Chat side", selection: $vm.chatSide) {
+                        ForEach(BigscreenViewModel.ChatSide.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                     Toggle("Darken other embeds' chat", isOn: $vm.darkensOtherEmbeds)
                     Toggle("Black behind chat", isOn: $vm.oledBlack)
+                    Toggle("Crop black bars", isOn: $vm.cropsBars)
                     Toggle("Whisper notifications", isOn: $vm.whisperAlerts)
                 }
 

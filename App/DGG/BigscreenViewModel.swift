@@ -409,6 +409,11 @@ final class BigscreenViewModel {
     }
 
     /// Pure black behind chat, as on the TV, for OLED screens.
+    /// Zoom past black bars burned into a stream, as the TV app does. See `BarDetector`.
+    var cropsBars: Bool = Saved.value("cropsBars", true) {
+        didSet { Saved.store(cropsBars, "cropsBars") }
+    }
+
     var oledBlack: Bool = Saved.value("oledBlack", false) {
         didSet { Saved.store(oledBlack, "oledBlack") }
     }
@@ -718,6 +723,8 @@ final class BigscreenViewModel {
     private(set) var rowStyle = 0
     /// Text waiting to go in the message box. The box takes it and clears this.
     var composerPrefill: String?
+    /// What you've sent this session, oldest first, for ↑ in the composer.
+    var sentDrafts: [String] = []
     @ObservationIgnored private var mentionPattern: (nick: String, regex: NSRegularExpression?)?
 
     func isIgnored(_ nick: String) -> Bool { ignored.contains(nick.lowercased()) }

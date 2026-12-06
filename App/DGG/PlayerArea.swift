@@ -165,6 +165,9 @@ struct YouTubePlayer: NSViewRepresentable {
 struct PlayerArea: View {
     var vm: BigscreenViewModel
     var onClose: () -> Void
+    /// At the window's left edge, under its buttons. With chat on the left,
+    /// chat has them instead.
+    var leadsWindow = true
 
     @State private var drag: CGFloat = 0
     /// Hidden until the pointer moves, so a stream opens clean.
@@ -176,6 +179,8 @@ struct PlayerArea: View {
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
     @State private var size: CGSize = .zero
+    /// The picture inside black bars burned into the stream, and the frame's size.
+    @State private var bars: (crop: CGRect, frame: CGSize)?
     @Environment(\.openURL) private var openURL
 
     private static let toSwitch: CGFloat = 110
@@ -201,6 +206,8 @@ struct PlayerArea: View {
         ZStack {
             Color.black
             picture
+                .scaleEffect(barScale)
+                .offset(barShift)
                 .scaleEffect(zoom)
                 .offset(x: pan.width + stretch, y: pan.height)
             PlayerSurface(
@@ -241,7 +248,10 @@ struct PlayerArea: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         // Zoom stays through a change of stream, until it's pinched back out.
         .onChange(of: size) { _, _ in pan = clamped(pan) }
-        .windowButtons(visible: controls)
+        // A new stream is looked at afresh.
+        .onChange(of: vm.selected) { _, _ in bars = nil }
+        .onChange(of: vm.cropsBars) { _, on in if !on { withAnimation(.easeInOut(duration: 0.4)) { bars = nil } } }
+        .windowButtons(visible: controls || !leadsWindow)
     }
 
     // MARK: - Zoom
@@ -285,6 +295,32 @@ struct PlayerArea: View {
         return CGSize(width: min(max(p.width, -x), x), height: min(max(p.height, -y), y))
     }
 
+    /// How much bigger the picture inside the bars fits than the whole frame.
+    private var barFit: (scale: CGFloat, fit: CGFloat)? {
+        guard let bars, bars.frame.width > 0, bars.frame.height > 0, size.width > 0, size.height > 0,
+              bars.crop.width > 0, bars.crop.height > 0 else { return nil }
+        let s = bars.frame
+        let whole = min(size.width / s.width, size.height / s.height)
+        let inner = min(size.width / (s.width * bars.crop.width), size.height / (s.height * bars.crop.height))
+        return (inner / whole, inner)
+    }
+
+    private var barScale: CGFloat { barFit?.scale ?? 1 }
+
+    /// Moves the picture inside the bars to the middle, for bars that aren't even.
+    private var barShift: CGSize {
+        guard let bars, let fit = barFit?.fit else { return .zero }
+        return CGSize(width: -(bars.crop.midX - 0.5) * bars.frame.width * fit,
+                      height: -(bars.crop.midY - 0.5) * bars.frame.height * fit)
+    }
+
+    private func noteBars(_ crop: CGRect?, _ frame: CGSize, player i: Int) {
+        guard i == vm.active else { return }
+        let next = crop.map { (crop: $0, frame: frame) }
+        guard next?.crop != bars?.crop || next?.frame != bars?.frame else { return }
+        withAnimation(.easeInOut(duration: 0.6)) { bars = next }
+    }
+
     private func resetZoom() {
         zoom = 1
         pan = .zero
@@ -297,8 +333,11 @@ struct PlayerArea: View {
                 ZStack {
                     LivePlayerView(player: vm.players[i], isCurrent: i == vm.active,
                                    pipOnLeave: vm.pipOnLeave, pipRequest: vm.pipRequest,
-                                   onPipChange: { vm.pipActive = $0 }) { vm.setDisplayReady($0, player: i) }
-                    AV1VideoView(player: vm.av1Players[i])
+                                   onPipChange: { vm.pipActive = $0 },
+                                   cropsBars: vm.cropsBars && i == vm.active,
+                                   onCrop: { noteBars($0, $1, player: i) }) { vm.setDisplayReady($0, player: i) }
+                    AV1VideoView(player: vm.av1Players[i], cropsBars: vm.cropsBars && i == vm.active,
+                                 onCrop: { noteBars($0, $1, player: i) })
                 }
                 .opacity(vm.fadingOut == i ? 0 : 1)
                 .zIndex(i == vm.top ? 1 : 0)
@@ -409,7 +448,7 @@ struct PlayerArea: View {
             // On the same line as the window's own buttons, as a title bar:
             // the name just after them, the rest at the far end.
             .frame(height: 28)
-            .padding(.leading, 78)
+            .padding(.leading, leadsWindow ? 78 : 8)
             .padding(.trailing, 8)
             .padding(.top, 2)
             Spacer()

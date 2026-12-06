@@ -16,6 +16,10 @@ struct LivePlayerView: NSViewRepresentable {
     /// Each increase toggles Picture in Picture on the current player.
     var pipRequest = 0
     var onPipChange: (Bool) -> Void = { _ in }
+    /// Look for black bars burned into the stream, like 4:3 sent as 16:9.
+    var cropsBars = false
+    /// The picture inside any bars, as a fraction of the frame, and the frame's size.
+    var onCrop: (CGRect?, CGSize) -> Void = { _, _ in }
     /// Whether a frame is actually ready to show. "Playing" can come first,
     /// and swapping to a player at that point shows nothing.
     var onDisplayReady: (Bool) -> Void = { _ in }
@@ -28,6 +32,8 @@ struct LivePlayerView: NSViewRepresentable {
         var seenRequest = 0
         var floatsOnLeave = false
         var isCurrent = true
+        let bars = BarDetector()
+        var onCrop: (CGRect?, CGSize) -> Void = { _, _ in }
         private var readyObserver: NSKeyValueObservation?
         private var leaveObservers: [NSObjectProtocol] = []
 
@@ -131,6 +137,12 @@ struct LivePlayerView: NSViewRepresentable {
         v.seenRequest = pipRequest
         v.watchReadiness()
         v.setUpPip()
+        v.onCrop = onCrop
+        v.bars.onChange = { [weak v] in
+            guard let v else { return }
+            v.onCrop(v.bars.crop, v.playerLayer.player?.currentItem?.presentationSize ?? .zero)
+        }
+        v.bars.watch(player, enabled: cropsBars)
         return v
     }
 
@@ -138,6 +150,7 @@ struct LivePlayerView: NSViewRepresentable {
     /// floating picture still up. Its "stopped" message then never arrives.
     static func dismantleNSView(_ v: Surface, coordinator: ()) {
         v.pip?.stopPictureInPicture()
+        v.bars.watch(nil, enabled: false)
         let stopped = v.onPipChange
         DispatchQueue.main.async { stopped(false) }
     }
@@ -148,6 +161,8 @@ struct LivePlayerView: NSViewRepresentable {
         v.onPipChange = onPipChange
         v.floatsOnLeave = pipOnLeave
         v.isCurrent = isCurrent
+        v.onCrop = onCrop
+        v.bars.watch(player, enabled: cropsBars)
         guard v.seenRequest != pipRequest else { return }
         v.seenRequest = pipRequest
         guard isCurrent, let pip = v.pip else { return }
