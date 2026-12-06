@@ -1513,24 +1513,6 @@ final class BigscreenViewModel {
 
     /// One conversation in full. The site marks it read, as its page does.
     func loadConversation(_ nick: String) async {
-        #if DEBUG
-        // Stage: the site's full history arrives a moment after it opens.
-        if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, nick == "nightowl" {
-            try? await Task.sleep(for: .seconds(1.5))
-            var many: [WhisperBox.Message] = []
-            for i in 0..<30 {
-                let at = Date().addingTimeInterval(-Double(36000 - i * 600))
-                // Some long enough to wrap, as real history has, which is
-                // where a bubble once came out shorter than its text.
-                let text = i % 4 == 1
-                    ? "older message \(i): a longer one that wraps onto a few lines in the bubble, the way a real conversation's history does PepeLaugh"
-                    : "older message \(i) PepeLaugh"
-                many.append(WhisperBox.Message(text: text, at: at, mine: i % 3 == 0))
-            }
-            whispers.mergeConversation(nick, many + (whispers.conversations["nightowl"]?.messages ?? []))
-            return
-        }
-        #endif
         guard site.signedIn,
               let path = nick.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return }
         let (data, expired) = await site.get("/api/messages/usr/\(path)/inbox?s=0")
@@ -1915,24 +1897,44 @@ final class BigscreenViewModel {
                 self?.openWhispers(with: "nightowl")
             }
         }
-        if ProcessInfo.processInfo.environment["DGG_STAGE_WHISPERS"] != nil, whispers.list.isEmpty {
-            let ago = { (m: Double) in Date().addingTimeInterval(-m * 60) }
-            whispers.add(">be me watching the debate later", with: "nightowl", mine: false, at: ago(42))
-            whispers.add("yeah on the TV app PepeLaugh", with: "nightowl", mine: true, at: ago(40))
-            whispers.add("nice OMEGALUL link is destiny.gg/bigscreen", with: "nightowl", mine: false, at: ago(3))
-            whispers.add("thanks for the link earlier", with: "sidequest", mine: true, at: ago(300))
+        // The same made-up conversations as the portfolio site's copy of the
+        // app: (mine, text, seconds ago), and whether the last one is unread.
+        whispers.stage()
+        let talks: [(String, Bool, [(Bool, String, Double)])] = [
+            ("nightowl", true, [(false, "did you get the TV app working", 5400),
+                                (true, "yeah its on my apple tv now", 5100),
+                                (false, "OOOO chat on the big screen", 90)]),
+            ("porchlight", false, [(false, "whats the app called", 86400),
+                                   (true, "no name yet", 86000),
+                                   (false, "WWWWaiting", 85900)]),
+            ("koloss", true, [(false, "movie night on my angelthump at 9 CINEMA", 3000),
+                              (true, "ill be there, the TV crops the black bars now", 2900),
+                              (false, "OOOO", 2800)]),
+            ("halfdome", false, [(true, "the poll on the tv was so clean", 190000),
+                                 (false, "hesRight", 189000)]),
+        ]
+        for (nick, unread, messages) in talks {
+            for (i, m) in messages.enumerated() {
+                if i == messages.count - 1 { whispers.markRead(nick) }
+                whispers.add(m.1, with: nick, mine: m.0, at: Date().addingTimeInterval(-m.2))
+            }
+            if !unread { whispers.markRead(nick) }
         }
-        let destiny = EmbedRef(platform: .kick, path: "destiny")
-        let others = [EmbedRef(platform: .kick, path: "anythingelse"),
-                      EmbedRef(platform: .kick, path: "dggjams")]
-        channelNames = [destiny.token: "Destiny", others[0].token: "anythingelse", others[1].token: "dggJams"]
-        embeds = [EmbedTracker.Entry(ref: destiny, viewers: 69_400),
-                  EmbedTracker.Entry(ref: others[0], viewers: 636),
-                  EmbedTracker.Entry(ref: others[1], viewers: 3)]
-        selected = destiny
+        // The site's embeds, busiest first.
+        let list: [(EmbedRef, String, Int, String)] = [
+            (EmbedRef(platform: .kick, path: "destiny"), "Destiny", 69_420, "memein' and streamin'"),
+            (EmbedRef(platform: .linkers, path: "nuddell"), "Nuddell", 1_208, "Saturday morning cartoons"),
+            (EmbedRef(platform: .kick, path: "anythingelse"), "anythingelse", 636, "News & Politics - Something Else?"),
+            (EmbedRef(platform: .angelthump, path: "koloss"), "koloss", 412, "Movie night"),
+            (EmbedRef(platform: .kick, path: "dggjams"), "dggJams", 3, "DGG Radio"),
+        ]
+        channelNames = Dictionary(uniqueKeysWithValues: list.map { ($0.0.token, $0.1) })
+        titles = Dictionary(uniqueKeysWithValues: list.map { ($0.0.token, $0.3) })
+        embeds = list.map { EmbedTracker.Entry(ref: $0.0, viewers: $0.2) }
+        selected = list[0].0
         link = .live
-        viewerCount = 1_739
-        pretendToSignIn(as: "nightowl")
+        viewerCount = list.reduce(0) { $0 + $1.2 }
+        pretendToSignIn(as: "murdrd")
         let env = ProcessInfo.processInfo.environment
         if env["DGG_STAGE_AUDIO"] != nil { audioOnly = true }
         Task { @MainActor [weak self] in
@@ -1950,7 +1952,7 @@ final class BigscreenViewModel {
             let frame = """
             POLLSTART {"canvote":true,"myvote":0,"nick":"Bot","weighted":false,"hidden":false,\
             "start":"\(now)","now":"\(now)","time":60000,"question":"Where are you watching?",\
-            "options":["Apple TV","iPhone","The website"],"totals":[64,27,9],"totalvotes":100}
+            "options":["Apple TV","iPhone","Mac"],"totals":[5,2,1],"totalvotes":8}
             """
             if let event = FrameParser.parse(frame) { await self.handle(event) }
         }
@@ -1958,28 +1960,28 @@ final class BigscreenViewModel {
 
     func stageChat() {
         guard stagePoster != nil else { return }
+        // The portfolio site's chat, as its copy of the app shows it.
+        let blue = ["flair13"], teal = ["flair1"], leaf = ["flair127", "flair3"], pink = ["flair8"], rainbow = ["flair42"]
         let lines: [(String, [String], String)] = [
-            ("bluecheese", ["flair13"], "watching this on my phone DankWave"),
-            ("lurker", ["flair127", "flair13"], "wait this is native?? OOOO"),
-            ("sidequest", [], "AngelThump AngelThump"),
-            ("porchlight", ["flair1"], "swiping the video feels so good"),
-            ("halfdome", ["flair127", "flair3"], "way less delay than the website"),
-            ("sofaking", ["flair13", "subscriber"], ">still using the website"),
-            ("chatter42", [], "nightowl are you on the app yet DinkDonk"),
-            ("couchpotato", ["flair8"], "just signed in DankWave"),
-            ("livingroom", ["flair127"], "chat fits so well FISHIES"),
-            ("remotecontrol", ["flair42"], "emotes even animate OOOO"),
+            ("bluecheese", blue, "ALARMA NEW APP"), ("lurker", blue, "DinkDonk new app is live"),
+            ("porchlight", teal, "wcat expanding into the Apple ecosystem"), ("sidequest", [], "omgBruh no android support"),
+            ("halfdome", leaf, "BINGQILIN the dev is always right"), ("sofaking", blue, ">still using the website"),
+            ("chatter42", [], "WWWWaiting any second now"),
+            ("livingroom", [], "temmieDank i dont get it"), ("remotecontrol", rainbow, "chat is better on the big screen hesRight"),
+            ("nightowl", blue, "is this coming to android?"), ("sidequest", [], "nightowl ShrimpleAs"),
+            ("bluecheese", blue, "seen this before Skip"), ("porchlight", teal, "CINEMA movie night on koloss"),
+            ("cautiousbean", [], "Aristortle PepoTurtle"), ("lurker", blue, "OMEGALUL no shot"),
+            ("driftwood", [], "Aristortle PepoTurtle"), ("halfdome", leaf, "who put this on"),
+            ("couchpotato", pink, "Aristortle PepoTurtle"), ("livingroom", [], "this chat moves fast"),
+            ("sidequest", [], "saturday morning cartoons on Nuddell"),
         ]
         for (nick, features, text) in lines { injectTestLine(text, nick: nick, features: features) }
-        for i in 0..<12 { injectTestLine("AngelThump", nick: "viewer\(i)") }
-        injectTestLine("posting this from the app AngelThump", nick: "nightowl", features: ["flair13"])
-        injectTestLine("best seat in the house CINEMA", nick: "sidequest")
-        injectTestLine("audio only in the car DankWave", nick: "bluecheese", features: ["flair13"])
+        for i in 0..<9 { injectTestLine("OOOO", nick: "viewer\(i)") }
         guard ProcessInfo.processInfo.environment["DGG_STAGE_PIN"] != nil else { return }
         let body = (try? JSONSerialization.data(withJSONObject: [
-            "uuid": "stage-pin", "nick": "Bot", "features": ["bot"],
+            "uuid": "stage-pin", "nick": "Moderator", "features": ["moderator"],
             "timestamp": Int64(Date().timeIntervalSince1970 * 1000),
-            "data": "Welcome in, be nice to each other DankWave"])) ?? Data()
+            "data": "Be nice to each other DankWave"])) ?? Data()
         if let event = FrameParser.parse("PIN " + (String(data: body, encoding: .utf8) ?? "")) {
             Task { await handle(event) }
         }

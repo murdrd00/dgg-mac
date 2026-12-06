@@ -120,7 +120,20 @@ final class WhisperBox {
         save()
     }
 
+    #if DEBUG
+    /// Screenshot stage: made-up conversations, kept in memory only, so the
+    /// real ones on disk are neither shown nor overwritten.
+    private var staged = false
+    func stage() {
+        staged = true
+        conversations = [:]
+    }
+    #endif
+
     private func save() {
+        #if DEBUG
+        if staged { return }
+        #endif
         let all = conversations
         Task.detached(priority: .utility) {
             try? FileManager.default.createDirectory(at: URL.applicationSupportDirectory,

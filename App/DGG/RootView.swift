@@ -341,6 +341,7 @@ struct RootView: View {
         if let id = env["DGG_TEST_YOUTUBE"] { watch(EmbedRef(platform: .youtube, path: id)) }
         if let host = env["DGG_TEST_PRIMETIME"].flatMap({ EmbedRef.scan($0).first }) { vm.runFakePrimetime(host) }
         if let ref = env["DGG_TEST_WATCH"].flatMap({ EmbedRef.scan($0).first }) { watch(ref) }
+        if let path = env["DGG_STAGE_SHOT"] { StageShot.take(to: path, size: env["DGG_STAGE_SIZE"]) }
     }
     #endif
 
@@ -620,16 +621,11 @@ struct PollCard: View {
                     Text(poll.votes == 1 ? "1 vote" : "\(poll.votes.formatted()) votes").monospacedDigit()
                 }
                 .font(.caption).foregroundStyle(.secondary)
-                // A long poll scrolls, or under the video it would leave no
-                // room for chat. Half a row showing says there's more.
-                ScrollView {
-                    VStack(spacing: Self.gap) {
-                        ForEach(poll.options.indices, id: \.self) { row($0, poll) }
-                    }
+                // Every option, all at once: chat sits beside the video on
+                // the Mac, so there's room for the whole poll.
+                VStack(spacing: Self.gap) {
+                    ForEach(poll.options.indices, id: \.self) { row($0, poll) }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.hidden)
-                .frame(height: min(Double(poll.options.count), 2.5) * (Self.rowHeight + Self.gap) - Self.gap)
                 if !poll.ended { timeLeft(poll) }
             }
             .padding(10)
@@ -1088,3 +1084,31 @@ struct SettingsView: View {
         .frame(minHeight: 520, idealHeight: 640)
     }
 }
+
+#if DEBUG
+/// README screenshots: `DGG_STAGE_SHOT=<file.png>` sizes the main window
+/// (`DGG_STAGE_SIZE=1440x900`), lets the stage settle, and has the window draw
+/// itself into that file, which needs no screen recording permission.
+enum StageShot {
+    @MainActor static func take(to path: String, size: String?) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+            if let parts = size?.split(separator: "x").compactMap({ Double($0) }), parts.count == 2 {
+                window.setContentSize(NSSize(width: parts[0], height: parts[1]))
+                window.center()
+            }
+            try? await Task.sleep(for: .seconds(10))
+            guard let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else { return }
+            // A sandboxed build can't write elsewhere: then it's the app's own
+            // temporary folder, by that name.
+            if (try? png.write(to: URL(fileURLWithPath: path))) == nil {
+                try? png.write(to: FileManager.default.temporaryDirectory.appending(path: (path as NSString).lastPathComponent))
+            }
+        }
+    }
+}
+#endif
