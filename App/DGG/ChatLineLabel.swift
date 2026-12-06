@@ -72,16 +72,29 @@ final class ChatTextView: NSView {
     func setWidth(_ w: CGFloat) {
         guard textContainer.size.width != w else { return }
         textContainer.size = CGSize(width: w, height: .greatestFiniteMagnitude)
-        measured = nil
         needsLayout = true
         needsDisplay = true
     }
 
+    /// The text always wraps at the view's own width.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        setWidth(newSize.width)
+    }
+
+    /// Measured on a copy, so asking about a width never changes where the
+    /// drawn text wraps. SwiftUI asks at several trial widths, and when the
+    /// last one wasn't the one it settled on, the words ran past the bubble.
     func height(forWidth w: CGFloat) -> CGFloat {
         if let measured, measured.width == w { return measured.height }
-        setWidth(w)
-        layoutManager.ensureLayout(for: textContainer)
-        let h = ceil(layoutManager.usedRect(for: textContainer).height)
+        let storage = NSTextStorage(attributedString: textStorage)
+        let manager = NSLayoutManager()
+        storage.addLayoutManager(manager)
+        let container = NSTextContainer(size: CGSize(width: w, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        manager.ensureLayout(for: container)
+        let h = ceil(manager.usedRect(for: container).height)
         measured = (w, h)
         return h
     }

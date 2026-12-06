@@ -437,10 +437,6 @@ private struct WhisperText: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override func layout() {
             super.layout()
-            // Wrap at the width the bubble really got. SwiftUI measures at
-            // several trial widths first, and the text kept whichever came
-            // last: narrower than the bubble, its lines ran on below it.
-            text.setWidth(bounds.width)
             text.frame = bounds
         }
         override func mouseUp(with event: NSEvent) {
