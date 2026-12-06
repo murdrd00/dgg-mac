@@ -1547,6 +1547,11 @@ final class BigscreenViewModel {
         "\(l.nick)|\(l.at.timeIntervalSince1970)|\(l.text)"
     }
 
+    /// Someone's colour and flair icons from their features, as chat draws them.
+    func style(features: [String]) -> FlairStyle {
+        FlairStyle.resolve(features: features, catalog: flairs, hidden: glorp.hiddenFlairs)
+    }
+
     private func display(_ l: ChatLine) -> DisplayLine {
         DisplayLine(line: l, style: FlairStyle.resolve(features: l.features,
                                                        catalog: flairs,

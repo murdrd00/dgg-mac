@@ -56,7 +56,7 @@ struct DGGApp: App {
         // other: the red button or Cmd-W. As a sheet it trapped the main window.
         WindowGroup("Profile", id: "user", for: String.self) { $nick in
             if let nick {
-                UserCard(nick: nick, vm: vm)
+                UserCard(nick: nick, vm: vm, emotes: emotes)
                     .frame(minWidth: 360, idealWidth: 400, minHeight: 440, idealHeight: 660)
                     .navigationTitle(nick)
                     .glorpLook(vm.glorp.theme)
