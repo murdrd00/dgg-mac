@@ -515,6 +515,20 @@ struct PinCard: View {
     /// Two whole lines, so a long pin never stops halfway through one.
     private var collapsed: CGFloat { (vm.chatFontSize * 1.62).rounded() * 2 }
 
+    /// A line puts its spare height above the letters, so equal padding left
+    /// the text sitting low. These measure from the tops of the capitals and
+    /// the baseline instead, so the gap looks the same above and below.
+    private var inset: (top: CGFloat, bottom: CGFloat, mark: CGFloat) {
+        let f = NSFont.systemFont(ofSize: vm.chatFontSize)
+        let line = (vm.chatFontSize * 1.62).rounded()
+        let above = line - (f.ascender - f.descender) + (f.ascender - f.capHeight)
+        let below = -f.descender
+        let gap = (vm.chatFontSize * 0.65).rounded()
+        let top = max(0, gap - above)
+        // The ✕ centred on the first line's capitals.
+        return (top, max(0, gap - below), max(0, top + above + f.capHeight / 2 - 11))
+    }
+
     private var text: NSAttributedString {
         cache.string(id: pin.id, generation: emotes.generation + vm.glorp.looks, size: vm.chatFontSize) {
             ChatFormat.attributed(.message(pin), emotes: emotes)
@@ -540,13 +554,12 @@ struct PinCard: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .offset(y: inset.mark)
             .help("Unpin")
             .accessibilityLabel("Unpin")
         }
-        // Line height puts its slack above the text, so less padding goes on top
-        // for the card to look even.
         .padding(.leading, 12).padding(.trailing, 8)
-        .padding(.top, 2).padding(.bottom, 10)
+        .padding(.top, inset.top).padding(.bottom, inset.bottom)
         .background(Color.raised)
         .contentShape(.rect)
         // A long pin was cut off with no way to read the rest.

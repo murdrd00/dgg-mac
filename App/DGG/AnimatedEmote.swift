@@ -126,11 +126,11 @@ final class EmoteLayer: CALayer {
         let l = CALayer()
         l.contentsGravity = .resize
         l.opacity = Float(part.opacity)
-        let size = CGSize(width: CGFloat(part.drawnWidth) * scale,
+        let size = CGSize(width: CGFloat(Self.restWidth(part)) * scale,
                           height: CGFloat(part.height) * scale)
         l.bounds = CGRect(origin: .zero, size: size)
         l.anchorPoint = Self.anchor(part.origin)
-        l.position = CGPoint(x: origin.x + CGFloat(part.drawnOffset) * scale
+        l.position = CGPoint(x: origin.x + CGFloat(Self.restOffset(part)) * scale
                                 + size.width * l.anchorPoint.x,
                              y: origin.y + size.height * l.anchorPoint.y)
         let box = size
@@ -150,16 +150,16 @@ final class EmoteLayer: CALayer {
 
         let imageW = CGFloat(asset.image.width)
         let imageH = CGFloat(asset.image.height)
-        func rect(_ x: CGFloat) -> CGRect {
+        func rect(_ x: CGFloat, width: Double) -> CGRect {
             var px = x.truncatingRemainder(dividingBy: imageW)
             if px < 0 { px += imageW }
-            let w = min(CGFloat(part.drawnWidth), imageW - px)
+            let w = min(CGFloat(width), imageW - px)
             return CGRect(x: px / imageW, y: 0, width: w / imageW,
                           height: min(1, CGFloat(part.height) / imageH))
         }
 
         if asset.frames.isEmpty {
-            l.contentsRect = rect(CGFloat(part.backgroundX))
+            l.contentsRect = rect(CGFloat(part.backgroundX), width: Self.restWidth(part))
         } else {
             let normal = asset.frames.map {
                 CGRect(x: $0.minX / imageW, y: $0.minY / imageH,
@@ -170,11 +170,47 @@ final class EmoteLayer: CALayer {
         }
 
         for (i, a) in part.animations.enumerated() {
-            for (key, animation) in Self.animations(a, part: part, box: l.bounds.size,
-                                                    scale: scale, rect: rect) {
+            for (key, animation) in Self.animations(a, part: part, box: l.bounds.size, scale: scale,
+                                                    rect: { rect($0, width: part.drawnWidth) }) {
                 begin(animation, a, key: "\(key)\(i)", on: l)
             }
+            // A box that only grows while it plays: wide for the animation,
+            // then back to its resting size and place.
+            if Self.settles(part), Self.changesBox(a) {
+                let wide = CGFloat(part.drawnWidth) * scale
+                let shift = (CGFloat(part.drawnOffset) * scale + wide * l.anchorPoint.x)
+                    - l.bounds.width * l.anchorPoint.x
+                let w = CAKeyframeAnimation(keyPath: "bounds.size.width")
+                w.values = [wide, wide]
+                w.keyTimes = [0, 1]
+                begin(w, a, key: "width\(i)", on: l)
+                let x = CAKeyframeAnimation(keyPath: "position.x")
+                x.values = [shift, shift]
+                x.keyTimes = [0, 1]
+                x.isAdditive = true
+                begin(x, a, key: "shift\(i)", on: l)
+            }
         }
+    }
+
+    private static func changesBox(_ a: EmoteAnimation) -> Bool {
+        a.keyframes.contains { $0.properties["width"] != nil || $0.properties["margin-left"] != nil }
+    }
+
+    /// True when the animations that widen the box all end and let it go, as
+    /// YEEHAW's does: it plays once at 100px, then rests at 46px. One that
+    /// keeps going (PepoPunch) is drawn at its playing size throughout.
+    private static func settles(_ part: EmotePart) -> Bool {
+        let boxy = part.animations.filter(changesBox)
+        return !boxy.isEmpty && boxy.allSatisfy { $0.iterations <= 1 && !$0.holdsEnd }
+    }
+
+    private static func restWidth(_ part: EmotePart) -> Double {
+        settles(part) ? part.width : part.drawnWidth
+    }
+
+    private static func restOffset(_ part: EmotePart) -> Double {
+        settles(part) ? 0 : part.drawnOffset
     }
 
     private func play(file rects: [CGRect], delays: [Double], loops: Int, on l: CALayer) {
